@@ -78,6 +78,17 @@ Port-25 policies as of 2026-11-11, from each provider's docs:
    Turn off any provider backups and monitoring agents (the install doesn't
    need them), and don't add a provider firewall that blocks 443 in or 25 out.
 5. DNS and the edge release: see "Changes outside this host" below.
+
+On EC2, `launch-ec2.sh` does step 2. The dev relay shares the account, so it takes its own
+name, address, size and pin (`RELAY_CLIENT_PINS` replaces install.sh's committed pin in the user
+data only):
+
+```sh
+AWS_PROFILE=default ACCOUNT=277707116697 NAME=fount-mail-relay-dev ALLOC=eipalloc-<dev> \
+  TYPE=t4g.micro RELAY_CLIENT_PINS=<dev send keyset relay_client_pin> \
+  gateway/relay/host/launch-ec2.sh
+```
+
 6. Reboot once from the panel and rerun `check-pin.sh <ip>:443 <pin>`. The same
    pin should come back.
 
