@@ -89,6 +89,23 @@ attestation against that tag. It needs Docker, `jq`, and the Tinfoil CLI, and fa
 check can't run. Set `ENCLAVE` to check a host other than the live edge. Run it for every
 release. A scheduled job that runs it from a separate account isn't built yet.
 
+## The dev edge's config
+
+The dev edge's `tinfoil-config.yml` lives in `fount-labs/fount-mail-edge-dev` and pins the
+digest this repo's *Build Image* produced. Before tagging there, compare it with this repo's:
+
+```sh
+go run ./cmd/check-dev-config ../fount-mail-edge-dev/tinfoil-config.yml
+```
+
+It fails on any difference but the settings a dev edge must change: the mail names, `S3_*`
+and `EGRESS_ROUTES`, the vaults and the relay (and those hosts in the `edge` and `sendout`
+allowlists), the commitments, `ENTITLEMENT_VERIFY_KEY`, `OPERATOR_KEY`,
+`COORDINATOR_AUTHORITY_KEY`, the gateway and relay pins, `SEND_EHLO_NAME`, `DKIM_SELECTOR`
+and `RECOVERY_RP_ID`. So the image, CVM, keys, networks and shim paths must match. It also
+lists the settings in that set still at prod's value. Compare against `main` once the new
+digest is pinned there, so a digest can go to dev before prod's tag.
+
 ## Accounts
 
 The repo is public. A ruleset makes `v*` tags creatable only by org admins, and a second one

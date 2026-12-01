@@ -82,6 +82,25 @@ against the config, printing only public-key hashes:
 gateway/check-pins.sh
 ```
 
+### Dev gateways
+
+The dev edge (config in `fount-labs/fount-mail-edge-dev`) gets its own gateways in the default
+account (277707116697), next to the prod relay host, so their stacks and secrets carry a dev
+prefix. `deploy.sh` and `check-pins.sh` take the edge, prefixes and profile from the
+environment, and default to prod's:
+
+```sh
+AWS_PROFILE=default ACCOUNT=277707116697 STACK_PREFIX=fount-mail-dev-gateway- \
+  SECRET_PREFIX=fount-mail-dev/gateway- ENCLAVE_HOST=dev-edge.fount.containers.tinfoil.dev \
+  ENCLAVE_REPO=fount-labs/fount-mail-edge-dev gateway/deploy.sh a vX.Y.Z
+AWS_PROFILE=default SECRET_PREFIX=fount-mail-dev/gateway- \
+  gateway/check-pins.sh ../fount-mail-edge-dev/tinfoil-config.yml
+```
+
+`RelayClientPins` stays empty on dev gateways: the gateway relay builds from `EnclaveRepo`, and
+the dev repo holds no source. The instances' Name tags are prod's (`fount-mail-gateway-<zone>`),
+which is fine in another account.
+
 Start the **enclave first**. A gateway that resolves the host before it exists
 can cache "no such host" for up to 30 minutes.
 
