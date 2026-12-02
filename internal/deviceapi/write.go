@@ -126,7 +126,8 @@ type routingRequest struct {
 	Owners  []string       `json:"owners"`           // owner addresses; the edge stores only their keyed hashes
 	Proofs  []connectProof `json:"proofs,omitempty"` // connect replies the device saw (POST /connect)
 	// Signers maps an owner address to the DKIM domain their mail is signed by,
-	// when it isn't their address's own. An owner with no entry uses their own.
+	// when it isn't their address's own. Their own domain clears a recorded
+	// signer; an owner with no entry keeps it.
 	Signers map[string]string `json:"signers,omitempty"`
 }
 

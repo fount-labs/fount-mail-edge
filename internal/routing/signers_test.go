@@ -167,15 +167,33 @@ func TestSignersAreUpdatedAndCleared(t *testing.T) {
 	if err := f.s.SetOwners(ctx, f.id, 4, []string{"jane@example.com"}, map[string]string{"jane@example.com": "b.example.net"}); err != nil {
 		t.Fatal(err)
 	}
-	f.set(t, f.id, 5, "jane@example.com")
-	if s := f.state(t, "jane@example.com").Signer; s != nil {
-		t.Fatal("a write with no entry kept the signer")
+	recorded := f.state(t, "jane@example.com").Signer
+	// A write with no entry, as from a device that can't see the signer, keeps it.
+	f.set(t, f.id, 5, "jane@example.com", "bob@example.com")
+	if s := f.state(t, "jane@example.com").Signer; !bytes.Equal(s, recorded) {
+		t.Fatal("a write with no entry changed the signer")
 	}
-	// A resend with nothing changed doesn't write.
+	if !f.proveBy(t, worker, signedMail("jane@example.com", worker, "b.example.net")) {
+		t.Fatal("the kept signer didn't prove")
+	}
+	// A resend that changes nothing doesn't write, with or without the same signer.
 	before := bytes.Clone(f.blobs.objs[routing.ObjectKey])
-	f.set(t, f.id, 5, "jane@example.com")
+	f.set(t, f.id, 5, "jane@example.com", "bob@example.com")
+	if err := f.s.SetOwners(ctx, f.id, 5, []string{"jane@example.com", "bob@example.com"}, map[string]string{"jane@example.com": "b.example.net"}); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(before, f.blobs.objs[routing.ObjectKey]) {
-		t.Fatal("a plain resend rewrote routing data")
+		t.Fatal("a resend that changes nothing rewrote routing data")
+	}
+	// A resend with a different owner list is still stale, signers or not.
+	if err := f.s.SetOwners(ctx, f.id, 5, []string{"jane@example.com"}, map[string]string{"jane@example.com": "c.example.net"}); !errors.Is(err, routing.ErrStaleVersion) {
+		t.Fatalf("resend with another list: %v", err)
+	}
+	// Removing an owner drops their signer; adding them back starts with none.
+	f.set(t, f.id, 6, "bob@example.com")
+	f.set(t, f.id, 7, "jane@example.com", "bob@example.com")
+	if s := f.state(t, "jane@example.com").Signer; s != nil {
+		t.Fatal("a removed owner's signer came back")
 	}
 }
 

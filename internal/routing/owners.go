@@ -173,8 +173,9 @@ func (s *Store) rootOf(m *Mailbox) *Mailbox {
 //
 // signers maps an owner address in owners to the DKIM domain their mail is
 // signed by, when it isn't their address's own. Each is recorded on the owner as
-// a keyed hash, and an owner of this list with no entry goes back to their own
-// domain. A signer for an address not in owners, or one that isn't a lowercase
+// a keyed hash. An entry that is the owner's own domain clears it, and an owner
+// with no entry keeps whatever is recorded, so a device that can't see a signer
+// the coordinator recorded doesn't wipe it. A signer for an address not in owners, or one that isn't a lowercase
 // domain, is ErrSigner and nothing changes. A changed signer is written even at
 // the stored version.
 //
@@ -244,7 +245,8 @@ type ownerPlan struct {
 }
 
 // planOwners works out the license's owner state once m's owners are hashes.
-// signed maps each of hashes with a recorded signer to it; connected are the
+// signed maps each of hashes with an entry in signers to its signer hash, nil
+// for their own domain; connected are the
 // owners a connect proof just proved. It returns nil when nothing would change.
 // Caller holds s.mu.
 func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]string, signed map[string][]byte, connected map[string]bool) (*ownerPlan, error) {
@@ -280,8 +282,8 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 				o.ProvedAt = now
 				changed = true
 			}
-			if listed[string(o.Hash)] && !hmac.Equal(o.Signer, signed[string(o.Hash)]) {
-				o.Signer = slices.Clone(signed[string(o.Hash)])
+			if sig, ok := signed[string(o.Hash)]; ok && listed[string(o.Hash)] && !hmac.Equal(o.Signer, sig) {
+				o.Signer = slices.Clone(sig)
 				changed = true
 			}
 			p.state = append(p.state, o)

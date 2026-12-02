@@ -124,8 +124,10 @@ Cc it signs and a signed Date from 2 days before arrival to 1 hour after, the ow
 (`internal/routing/signers.go`). The owner's signer is their address's domain, or the one
 recorded on `PUT /routing` as `"signers": {"<owner address>": "<domain>"}`, for mail signed by
 another domain, such as Google Workspace's `<domain>.<n>.gappssmtp.com`. Their own domain always
-counts as well. A recorded signer is kept as a keyed hash beside the owner, and a write with no
-entry for an owner goes back to their own domain. A signer for an address not in `owners`, or one
+counts as well. A recorded signer is kept as a keyed hash beside the owner. An entry equal to the owner's own
+domain clears it, any other domain sets it, and an owner listed with no entry keeps what's
+recorded, so a Desktop push that can't see a signer the coordinator recorded doesn't wipe it.
+Taking an owner off the list drops their signer with the rest of their state. A signer for an address not in `owners`, or one
 that isn't a lowercase domain, is 400 and nothing changes. New owners are mailed nothing; a
 "Reply to turn on email updates" mail an earlier release queued still sends, and its reply still
 proves. `/send` to an address that isn't an owner is 403 `not_owner`, and to an owner not yet

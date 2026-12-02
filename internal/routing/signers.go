@@ -67,7 +67,8 @@ func addressDomain(addr string) string {
 
 // checkSigners validates a routing request's signers against its owners and
 // returns each owner hash's signer hash. A signer that is the owner's own domain
-// isn't recorded.
+// maps to nil, which clears a recorded one; an owner with no entry isn't in the
+// map, and keeps theirs.
 func (s *Store) checkSigners(owners []string, signers map[string]string) (map[string][]byte, error) {
 	if len(signers) == 0 {
 		return nil, nil
