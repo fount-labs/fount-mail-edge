@@ -50,6 +50,13 @@ func (a *API) sendMail() http.Handler {
 	})
 }
 
+// The codes a refused recipient carries in "code", so a caller can tell an
+// address that isn't an owner from an owner who hasn't proved it yet.
+const (
+	codeNotOwner  = "not_owner"
+	codeNotProven = "not_proven"
+)
+
 // writeSendResult answers a send: its results, or the refusal for err.
 func writeSendResult(w http.ResponseWriter, results []send.Result, err error) {
 	switch {
@@ -82,8 +89,13 @@ func writeSendResult(w http.ResponseWriter, results []send.Result, err error) {
 		w.Header().Set("Retry-After", "3600")
 		writeErr(w, http.StatusTooManyRequests, err.Error())
 		return
-	case errors.Is(err, send.ErrLapsed), errors.Is(err, send.ErrPaused), errors.Is(err, send.ErrNotWorker),
-		errors.Is(err, send.ErrNotOwner), errors.Is(err, send.ErrNotProven):
+	case errors.Is(err, send.ErrNotOwner):
+		writeAPIError(w, &apiError{http.StatusForbidden, codeNotOwner, err.Error()})
+		return
+	case errors.Is(err, send.ErrNotProven):
+		writeAPIError(w, &apiError{http.StatusForbidden, codeNotProven, err.Error()})
+		return
+	case errors.Is(err, send.ErrLapsed), errors.Is(err, send.ErrPaused), errors.Is(err, send.ErrNotWorker):
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	case err != nil:
