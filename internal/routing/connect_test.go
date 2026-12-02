@@ -97,7 +97,7 @@ func TestParseConnectID(t *testing.T) {
 
 func TestConnectProofProvesFirstOwner(t *testing.T) {
 	f := newOwnerFixture(t)
-	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"Jane@Example.com"}, f.proof("jane@example.com", f.clk.t)); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"Jane@Example.com"}, nil, f.proof("jane@example.com", f.clk.t)); err != nil {
 		t.Fatal(err)
 	}
 	if !f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
@@ -123,7 +123,7 @@ func TestConnectProofKeepsTheOtherOwnerRules(t *testing.T) {
 	f.prove(t, "jane@example.com")
 
 	issued := f.clk.t.Add(-time.Hour)
-	if err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com", "bob@example.com"}, f.proof("bob@example.com", issued)); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com", "bob@example.com"}, nil, f.proof("bob@example.com", issued)); err != nil {
 		t.Fatal(err)
 	}
 	ns := pending(t, f.s)
@@ -155,7 +155,7 @@ func TestConnectProofCountsTowardTheDailyCap(t *testing.T) {
 		owners = append(owners, o)
 		proofs = append(proofs, f.proof(o, f.clk.t))
 	}
-	if err := f.s.SetOwners(context.Background(), f.id, 2, owners, proofs...); !errors.Is(err, routing.ErrOwnerLimit) {
+	if err := f.s.SetOwners(context.Background(), f.id, 2, owners, nil, proofs...); !errors.Is(err, routing.ErrOwnerLimit) {
 		t.Fatalf("over the cap with proofs: %v", err)
 	}
 }
@@ -165,11 +165,9 @@ func TestConnectProofCountsTowardTheDailyCap(t *testing.T) {
 func TestConnectProofProvesAListedOwner(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "jane@example.com")
-	if _, ok := find(pending(t, f.s), routing.NoticeOwnerProof, "jane@example.com"); !ok {
-		t.Fatal("no proof mail queued")
-	}
+	f.queueProofMail(t, "jane@example.com")
 	f.clk.t = f.clk.t.Add(time.Minute)
-	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, f.proof("jane@example.com", f.clk.t)); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, nil, f.proof("jane@example.com", f.clk.t)); err != nil {
 		t.Fatal(err)
 	}
 	if o := f.state(t, "jane@example.com"); o.ProvedAt != f.clk.t.Unix() {
@@ -181,7 +179,7 @@ func TestConnectProofProvesAListedOwner(t *testing.T) {
 	}
 	// Proving again changes nothing.
 	f.clk.t = f.clk.t.Add(time.Minute)
-	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, f.proof("jane@example.com", f.clk.t)); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, nil, f.proof("jane@example.com", f.clk.t)); err != nil {
 		t.Fatal(err)
 	}
 	if o := f.state(t, "jane@example.com"); o.ProvedAt != f.clk.t.Add(-time.Minute).Unix() {
@@ -191,10 +189,10 @@ func TestConnectProofProvesAListedOwner(t *testing.T) {
 
 func TestConnectProofBoundaries(t *testing.T) {
 	f := newOwnerFixture(t)
-	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, f.proof("jane@example.com", f.clk.t.Add(-routing.ConnectLifetime))); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, nil, f.proof("jane@example.com", f.clk.t.Add(-routing.ConnectLifetime))); err != nil {
 		t.Fatalf("a proof at exactly its lifetime: %v", err)
 	}
-	if err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com", "bob@example.com"}, f.proof("bob@example.com", f.clk.t.Add(time.Minute))); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com", "bob@example.com"}, nil, f.proof("bob@example.com", f.clk.t.Add(time.Minute))); err != nil {
 		t.Fatalf("a proof a minute ahead: %v", err)
 	}
 }
@@ -221,7 +219,7 @@ func TestBadConnectProofChangesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			before, _ := f.s.Snapshot(f.id)
 			ok := f.proof("bob@example.com", now)
-			err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com", "bob@example.com"}, ok, p)
+			err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com", "bob@example.com"}, nil, ok, p)
 			if !errors.Is(err, routing.ErrConnectProof) {
 				t.Fatalf("got %v, want ErrConnectProof", err)
 			}
@@ -237,14 +235,14 @@ func TestBadConnectProofChangesNothing(t *testing.T) {
 	}
 }
 
-// Without proofs, a write is what it always was: a new owner gets a proof mail.
+// Without proofs, a new owner is listed unproved and is sent nothing.
 func TestNoConnectProofIsUnchanged(t *testing.T) {
 	f := newOwnerFixture(t)
-	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := find(pending(t, f.s), routing.NoticeOwnerProof, "jane@example.com"); !ok {
-		t.Fatal("no proof mail without a connect proof")
+	if ns := pending(t, f.s); len(ns) != 0 {
+		t.Fatalf("a new owner was queued mail: %+v", ns)
 	}
 	if f.state(t, "jane@example.com").ProvedAt != 0 || f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
 		t.Fatal("proved without a reply")

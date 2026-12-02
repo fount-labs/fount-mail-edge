@@ -71,6 +71,7 @@ func TestTaggedRecipientOfALapsedMailboxIsExpired(t *testing.T) {
 func TestProofTagTakesPrecedence(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "jane@example.com")
+	f.queueProofMail(t, "jane@example.com")
 	ctx := context.Background()
 	if err := f.s.Upsert(ctx, newKeyset(t).record(f.s.MailboxID("fount@fountbox.com"))); err != nil {
 		t.Fatal(err)

@@ -193,6 +193,12 @@ func TestCoordinatorWritesRoutingAndPause(t *testing.T) {
 	if snap, _ := f.rt.Snapshot(mb.id); snap.RoutingVersion != 3 || len(snap.OwnerHashes) != 1 {
 		t.Fatalf("routing not written: version %d, %d owners", snap.RoutingVersion, len(snap.OwnerHashes))
 	}
+	signed, _ := json.Marshal(map[string]any{"mailbox_id": mb.idHex, "version": 4, "owners": []string{"pat@smithcpa.com"},
+		"signers": map[string]string{"pat@smithcpa.com": "smithcpa-com.20230601.gappssmtp.com"}})
+	wantCode(t, f.serve(genRequest(t, c1.priv, c1.id, "POST", "/coordinator/routing", signed, "1")), http.StatusOK, "")
+	if snap, _ := f.rt.Snapshot(mb.id); len(snap.OwnerState) != 1 || len(snap.OwnerState[0].Signer) == 0 {
+		t.Fatal("signer not written")
+	}
 	older, _ := json.Marshal(map[string]any{"mailbox_id": mb.idHex, "version": 2, "owners": []string{}})
 	wantCode(t, f.serve(genRequest(t, c1.priv, c1.id, "POST", "/coordinator/routing", older, "1")), http.StatusConflict, "")
 

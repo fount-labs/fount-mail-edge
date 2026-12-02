@@ -29,8 +29,9 @@ func (d *recordingDeliverer) Deliver(_ context.Context, _ string, rcpts []string
 	return out
 }
 
-// The queue, notice.Mailer and an owner's reply together: the proof mail goes
-// out once, its Reply-To proves the owner, and a dead domain doesn't stay queued.
+// The queue, notice.Mailer and an owner's reply together: a proof mail an earlier
+// edge queued goes out once, its Reply-To proves the owner, and a dead domain
+// doesn't stay queued.
 func TestOwnerNoticesThroughTheMailer(t *testing.T) {
 	f := newOwnerFixture(t)
 	ctx := context.Background()
@@ -47,6 +48,7 @@ func TestOwnerNoticesThroughTheMailer(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.set(t, f.id, 1, "jane@example.com")
+	f.queueProofMail(t, "jane@example.com")
 	if r, err := f.s.DrainNotices(ctx, m, "@fountbox.com"); err != nil || r.Sent != 1 {
 		t.Fatalf("drain: %+v %v", r, err)
 	}
@@ -68,7 +70,7 @@ func TestOwnerNoticesThroughTheMailer(t *testing.T) {
 
 	d.status = send.Permanent
 	f.set(t, f.id, 2, "jane@example.com", "bob@dead.example")
-	if r, err := f.s.DrainNotices(ctx, m, "@fountbox.com"); err != nil || r.Dropped != 2 {
+	if r, err := f.s.DrainNotices(ctx, m, "@fountbox.com"); err != nil || r.Dropped != 1 {
 		t.Fatalf("drain to a dead domain: %+v %v", r, err)
 	}
 	if ns := pending(t, f.s); len(ns) != 0 {
