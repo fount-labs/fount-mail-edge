@@ -1100,3 +1100,41 @@ func TestUnframeRejectsTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type failingPutBlobs struct{ *memBlobs }
+
+func (failingPutBlobs) Put(context.Context, string, []byte) error { return errors.New("s3 down") }
+
+// The stored hook sees each stored message's recipient and sealed check, after
+// the write, and never one that wasn't stored.
+func TestStoredHookRunsAfterTheWrite(t *testing.T) {
+	macKey := make([]byte, 32)
+	rand.Read(macKey)
+	dir := newMemDir(macKey)
+	dir.add(t, "worker@fountbox.com")
+	blobs := newMemBlobs()
+	sign, _ := newSignKey(t)
+	type call struct {
+		recipient, check string
+		stored           int
+	}
+	var calls []call
+	hook := func(_ context.Context, recipient string, check []byte) {
+		calls = append(calls, call{recipient, string(check), len(blobs.objs)})
+	}
+	checker := WithSenderCheck(func(context.Context, []byte, string, time.Time) []byte { return []byte(`{"v":1,"checked_by":"edge"}`) })
+	s := New(dir, blobs, sign, make([]byte, lenBootID), checker, WithStoredHook(hook))
+	if _, err := s.Put(context.Background(), Envelope{Recipient: "worker@fountbox.com", Sender: "x@y.com"}, []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0] != (call{"worker@fountbox.com", `{"v":1,"checked_by":"edge"}`, 1}) {
+		t.Fatalf("calls %+v", calls)
+	}
+	failing := New(dir, failingPutBlobs{newMemBlobs()}, sign, make([]byte, lenBootID), checker, WithStoredHook(hook))
+	if _, err := failing.Put(context.Background(), Envelope{Recipient: "worker@fountbox.com", Sender: "x@y.com"}, []byte("b")); err == nil {
+		t.Fatal("a failed write stored")
+	}
+	if len(calls) != 1 {
+		t.Fatalf("the hook ran for a message that wasn't stored: %+v", calls)
+	}
+}
