@@ -227,8 +227,7 @@ func checkDKIM(fields []field, body []byte, fromDomain string, now time.Time, lo
 		s.KeyBits, s.Testing = keyFacts(records)
 		s.Unsigned = unsigned(s.Headers, counts)
 		s.Covers = len(s.Unsigned) == 0
-		goodAlg := s.Algorithm == "ed25519-sha256" || s.Algorithm == "rsa-sha256" && s.KeyBits >= 1024
-		s.Aligned = s.Result == resultPass && fromDomain != "" && s.Domain == fromDomain && goodAlg && !s.BodyLength && !s.Testing && s.Covers
+		s.Aligned = fromDomain != "" && s.Domain == fromDomain && s.Strong() && s.Covers
 		sigs = append(sigs, s)
 	}
 	return sigs
@@ -328,6 +327,52 @@ func threadHeaders(fields []field) Headers {
 	h.Cc = list("Cc")
 	h.ReplyTo = list("Reply-To")
 	return h
+}
+
+// Strong reports whether s passes with an algorithm and key strong enough, no
+// l=, and a key that isn't t=y: Aligned, without the domain or Covers.
+func (s Signature) Strong() bool {
+	goodAlg := s.Algorithm == "ed25519-sha256" || s.Algorithm == "rsa-sha256" && s.KeyBits >= 1024
+	return s.Result == resultPass && goodAlg && !s.BodyLength && !s.Testing
+}
+
+// The window a signed Date must fall in, from arrival, for SignedBy. It's the
+// broker's and the app's window for running a job (fount-broker decide).
+const (
+	MaxDateAge   = 2 * 24 * time.Hour
+	MaxDateAhead = time.Hour
+)
+
+// SignedBy reports whether a signature with d= domain is Strong and Covers,
+// recipient is in the To or Cc it signs, and the single Date, which it also
+// signs, is within MaxDateAge before arrival and MaxDateAhead after. A signature
+// that Covers signs every copy of To, Cc and Date, so the values in Headers and
+// DateSkewSeconds are the ones it signed. Unlike RecipientSigned this holds for
+// any domain, aligned or not; the caller picks the domain.
+func (v *Verdict) SignedBy(domain, recipient string) bool {
+	if domain == "" || v.DateSkewSeconds == nil {
+		return false
+	}
+	skew := time.Duration(*v.DateSkewSeconds) * time.Second
+	if skew < -MaxDateAge || skew > MaxDateAhead || !recipientIn(v.Headers, recipient) {
+		return false
+	}
+	return slices.ContainsFunc(v.DKIM, func(s Signature) bool {
+		return strings.EqualFold(s.Domain, domain) && s.Strong() && s.Covers
+	})
+}
+
+// Parse reads a stored check. It reports false for a check that couldn't run, or
+// isn't this version's.
+func Parse(b []byte) (*Verdict, bool) {
+	var v struct {
+		Verdict
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil || v.Error != "" || v.V != Version || v.CheckedBy != "edge" {
+		return nil, false
+	}
+	return &v.Verdict, true
 }
 
 func recipientIn(h Headers, recipient string) bool {

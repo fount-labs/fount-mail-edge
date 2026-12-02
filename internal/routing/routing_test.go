@@ -551,7 +551,7 @@ func TestSetOwnersMonotonicVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.SetOwners(ctx, id, 1, []string{"jane@example.com", "bob@example.com"}); err != nil {
+	if err := s.SetOwners(ctx, id, 1, []string{"jane@example.com", "bob@example.com"}, nil); err != nil {
 		t.Fatalf("version 1: %v", err)
 	}
 	snap, _ := s.Snapshot(id)
@@ -564,25 +564,25 @@ func TestSetOwnersMonotonicVersion(t *testing.T) {
 	}
 
 	// Resending the same version and list changes nothing.
-	if err := s.SetOwners(ctx, id, 1, []string{"jane@example.com", "bob@example.com"}); err != nil {
+	if err := s.SetOwners(ctx, id, 1, []string{"jane@example.com", "bob@example.com"}, nil); err != nil {
 		t.Fatalf("resend version 1: %v", err)
 	}
 	// Only a greater version can change the list.
-	if err := s.SetOwners(ctx, id, 1, []string{"jane@example.com"}); !errors.Is(err, routing.ErrStaleVersion) {
+	if err := s.SetOwners(ctx, id, 1, []string{"jane@example.com"}, nil); !errors.Is(err, routing.ErrStaleVersion) {
 		t.Fatalf("new list at version 1: err = %v, want ErrStaleVersion", err)
 	}
 	if snap, _ := s.Snapshot(id); len(snap.OwnerHashes) != 2 {
 		t.Fatalf("list changed without a new version: %+v", snap)
 	}
 	// Advancing is accepted.
-	if err := s.SetOwners(ctx, id, 2, []string{"jane@example.com"}); err != nil {
+	if err := s.SetOwners(ctx, id, 2, []string{"jane@example.com"}, nil); err != nil {
 		t.Fatalf("version 2: %v", err)
 	}
 	// Going backwards is refused.
-	if err := s.SetOwners(ctx, id, 1, nil); !errors.Is(err, routing.ErrStaleVersion) {
+	if err := s.SetOwners(ctx, id, 1, nil, nil); !errors.Is(err, routing.ErrStaleVersion) {
 		t.Fatalf("stale err = %v, want ErrStaleVersion", err)
 	}
-	if err := s.SetOwners(ctx, make([]byte, 32), 1, nil); !errors.Is(err, routing.ErrNoMailbox) {
+	if err := s.SetOwners(ctx, make([]byte, 32), 1, nil, nil); !errors.Is(err, routing.ErrNoMailbox) {
 		t.Fatalf("unknown mailbox err = %v, want ErrNoMailbox", err)
 	}
 }

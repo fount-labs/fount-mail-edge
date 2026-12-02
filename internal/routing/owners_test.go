@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
+	"github.com/fount-labs/fount-mail-edge/internal/sendercheck"
 	"github.com/fount-labs/fount-mail-edge/internal/smtp"
 	"github.com/fount-labs/fount-mail-edge/internal/store"
 )
@@ -46,7 +48,7 @@ func (f *ownerFixture) reload(t *testing.T) *routing.Store {
 
 func (f *ownerFixture) set(t *testing.T, id []byte, version uint64, owners ...string) {
 	t.Helper()
-	if err := f.s.SetOwners(context.Background(), id, version, owners); err != nil {
+	if err := f.s.SetOwners(context.Background(), id, version, owners, nil); err != nil {
 		t.Fatalf("SetOwners v%d %v: %v", version, owners, err)
 	}
 }
@@ -69,8 +71,44 @@ func find(ns []routing.PendingNotice, kind routing.NoticeKind, to string) (routi
 	return routing.PendingNotice{}, false
 }
 
-// prove replies to the owner's proof mail through SMTP's store, the way intake does.
+// prove has the owner email the worker, signed by their own domain, the way the
+// store hands a stored message's sender check to routing.
 func (f *ownerFixture) prove(t *testing.T, owner string) {
+	t.Helper()
+	ok, err := f.s.ProveBySender(context.Background(), "smith@fountbox.com", signedMail(owner, "smith@fountbox.com", domainOf(owner)))
+	if err != nil || !ok {
+		t.Fatalf("%s's signed mail didn't prove them: %v %v", owner, ok, err)
+	}
+}
+
+func domainOf(addr string) string { return addr[strings.LastIndexByte(addr, '@')+1:] }
+
+// signedMail is the sender check of a message from owner to the worker address
+// to, with one strong, covering signature from domain, sent 30 seconds before
+// it arrived.
+func signedMail(owner, to, domain string) []byte {
+	return check(func(v *sendercheck.Verdict) {
+		v.From = sendercheck.From{Address: owner, Domain: domainOf(owner)}
+		v.Headers.To = []string{to}
+		v.DKIM[0].Domain = domain
+		v.DKIM[0].Aligned = domain == domainOf(owner)
+	})
+}
+
+func check(change func(*sendercheck.Verdict)) []byte {
+	skew := int64(-30)
+	v := sendercheck.Verdict{V: sendercheck.Version, CheckedBy: "edge", DKIM: []sendercheck.Signature{{
+		Selector: "s1", Algorithm: "ed25519-sha256", Result: "pass", KeyBits: 256,
+		Headers: []string{"from", "to", "date", "subject"}, Covers: true, Hash: "h",
+	}}, DateSkewSeconds: &skew}
+	change(&v)
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// proveByToken replies to a proof mail an earlier edge queued, through SMTP's
+// store, the way intake does.
+func (f *ownerFixture) proveByToken(t *testing.T, owner string) {
 	t.Helper()
 	n, ok := find(pending(t, f.s), routing.NoticeOwnerProof, owner)
 	if !ok {
@@ -96,12 +134,46 @@ func (c *countingStorer) Put(context.Context, store.Envelope, []byte) (string, e
 	return "stored", nil
 }
 
+func (f *ownerFixture) queueProofMail(t *testing.T, owners ...string) {
+	t.Helper()
+	for _, o := range owners {
+		if err := routing.QueueProofMail(f.s, f.id, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func (f *ownerFixture) hash(addr string) []byte { return f.s.MailboxID(addr) }
 
 func TestFirstOwnerProvesWithoutWaiting(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "Jane@Example.com")
 
+	if ns := pending(t, f.s); len(ns) != 0 {
+		t.Fatalf("queued %+v, want no mail to a new owner", ns)
+	}
+	if f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
+		t.Fatal("proven before their mail")
+	}
+
+	f.prove(t, "jane@example.com")
+	if !f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
+		t.Fatal("the first owner waits, but nobody could be told about them")
+	}
+	// It lasts across a reload, and a second reply doesn't bounce.
+	f.s = f.reload(t)
+	if !f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
+		t.Fatal("proof lost on reload")
+	}
+}
+
+// A proof mail an earlier edge queued still sends, and its reply still proves.
+func TestQueuedProofMailStillProves(t *testing.T) {
+	f := newOwnerFixture(t)
+	f.set(t, f.id, 1, "jane@example.com")
+	if err := routing.QueueProofMail(f.s, f.id, "jane@example.com"); err != nil {
+		t.Fatal(err)
+	}
 	ns := pending(t, f.s)
 	if len(ns) != 1 || ns[0].Kind != routing.NoticeOwnerProof || ns[0].To != "jane@example.com" {
 		t.Fatalf("queued %+v, want one proof mail to jane", ns)
@@ -109,21 +181,12 @@ func TestFirstOwnerProvesWithoutWaiting(t *testing.T) {
 	if !strings.HasPrefix(ns[0].ReplyTo, "fount+") || !strings.HasSuffix(ns[0].ReplyTo, "@fountbox.com") {
 		t.Fatalf("reply address %q", ns[0].ReplyTo)
 	}
-	if f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
-		t.Fatal("proven before the reply")
-	}
-
-	f.prove(t, "jane@example.com")
+	f.proveByToken(t, "jane@example.com")
 	if !f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
-		t.Fatal("the first owner waits, but nobody could be told about them")
+		t.Fatal("a reply to a queued proof mail didn't prove")
 	}
 	if ns := pending(t, f.s); len(ns) != 0 {
 		t.Fatalf("a proved owner's proof mail is still queued: %+v", ns)
-	}
-	// It lasts across a reload, and a second reply doesn't bounce.
-	f.s = f.reload(t)
-	if !f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
-		t.Fatal("proof lost on reload")
 	}
 }
 
@@ -159,7 +222,7 @@ func TestNewOwnerIsMailableOnceProvedAndIsAnnounced(t *testing.T) {
 		t.Fatalf("jane wasn't told about bob: %+v", ns)
 	}
 	if f.s.OwnerProven(f.id, f.hash("bob@example.com")) {
-		t.Fatal("a new owner was mailable before their proof reply")
+		t.Fatal("a new owner was mailable before their proof")
 	}
 	f.prove(t, "bob@example.com")
 	if !f.s.OwnerProven(f.id, f.hash("bob@example.com")) {
@@ -184,7 +247,7 @@ func TestRemovedOwnerIsTold(t *testing.T) {
 		t.Fatalf("owner adds %v, want mallory counted as a new owner", m.OwnerAdds)
 	}
 	if f.s.OwnerProven(f.id, f.hash("mallory@example.com")) {
-		t.Fatal("an owner added after emptying the list was mailable before their proof reply")
+		t.Fatal("an owner added after emptying the list was mailable before their proof")
 	}
 	if f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
 		t.Fatal("a removed owner is still proven")
@@ -200,18 +263,18 @@ func TestNewOwnerDailyCap(t *testing.T) {
 		f.set(t, f.id, uint64(i+2), owners...)
 	}
 	over := append(owners, "one-too-many@example.com")
-	if err := f.s.SetOwners(context.Background(), f.id, 99, over); !errors.Is(err, routing.ErrOwnerLimit) {
+	if err := f.s.SetOwners(context.Background(), f.id, 99, over, nil); !errors.Is(err, routing.ErrOwnerLimit) {
 		t.Fatalf("over the cap: %v, want ErrOwnerLimit", err)
 	}
 	// Removing an owner doesn't free a slot, and re-adding one is new again.
-	if err := f.s.SetOwners(context.Background(), f.id, 99, owners[:1]); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 99, owners[:1], nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.SetOwners(context.Background(), f.id, 100, owners[:2]); !errors.Is(err, routing.ErrOwnerLimit) {
+	if err := f.s.SetOwners(context.Background(), f.id, 100, owners[:2], nil); !errors.Is(err, routing.ErrOwnerLimit) {
 		t.Fatalf("cap reset by removing an owner: %v", err)
 	}
 	f.clk.t = f.clk.t.Add(24 * time.Hour)
-	if err := f.s.SetOwners(context.Background(), f.id, 100, owners[:2]); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 100, owners[:2], nil); err != nil {
 		t.Fatalf("a day later: %v", err)
 	}
 }
@@ -256,7 +319,7 @@ func TestPreM3OwnersAreRecordedOnResend(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.set(t, f.id, 4, "jane@example.com")
-	if _, ok := find(pending(t, f.s), routing.NoticeOwnerProof, "jane@example.com"); !ok {
+	if m, _ := f.s.Snapshot(f.id); len(m.OwnerState) != 1 || !m.OwnersSeen {
 		t.Fatal("a resend didn't record a pre-M3 owner")
 	}
 	f.prove(t, "jane@example.com")
@@ -274,6 +337,7 @@ func TestPreM3OwnersAreRecordedOnResend(t *testing.T) {
 func TestOwnerAddressesAreSealed(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "jane@example.com")
+	f.queueProofMail(t, "jane@example.com")
 	m, _ := f.s.Snapshot(f.id)
 	if len(m.OwnerState) != 1 || bytes.Contains(m.OwnerState[0].Sealed, []byte("jane")) {
 		t.Fatalf("owner state %+v", m.OwnerState)
@@ -312,6 +376,7 @@ func TestDrainNotices(t *testing.T) {
 	f := newOwnerFixture(t)
 	ctx := context.Background()
 	f.set(t, f.id, 1, "jane@example.com", "bob@example.com")
+	f.queueProofMail(t, "jane@example.com", "bob@example.com")
 
 	down := &fakeMailer{fail: map[string]error{"*": errors.New("relay down")}}
 	if r, err := f.s.DrainNotices(ctx, down, "@fountbox.com"); r != (routing.DrainResult{Waiting: 2}) || err != nil {
@@ -342,6 +407,7 @@ func TestDrainNoticesPerNoticeOutcome(t *testing.T) {
 	f := newOwnerFixture(t)
 	ctx := context.Background()
 	f.set(t, f.id, 1, "jane@example.com", "bob@example.com", "ann@example.com")
+	f.queueProofMail(t, "jane@example.com", "bob@example.com", "ann@example.com")
 
 	m := &fakeMailer{fail: map[string]error{
 		"jane@example.com": errors.New("try later"),
@@ -365,6 +431,7 @@ func TestDrainNoticesClearsMootProofMail(t *testing.T) {
 	f := newOwnerFixture(t)
 	ctx := context.Background()
 	f.set(t, f.id, 1, "jane@example.com")
+	f.queueProofMail(t, "jane@example.com")
 	f.prove(t, "jane@example.com") // proved before its proof mail went out
 
 	m := &fakeMailer{}
@@ -380,6 +447,7 @@ func TestDrainNoticesClearsMootProofMail(t *testing.T) {
 func TestDrainNoticesStopsWithContext(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "jane@example.com", "bob@example.com")
+	f.queueProofMail(t, "jane@example.com", "bob@example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	r, err := f.s.DrainNotices(ctx, &fakeMailer{}, "@fountbox.com")

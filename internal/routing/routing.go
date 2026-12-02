@@ -167,6 +167,7 @@ type Store struct {
 	ownerAEAD     cipher.AEAD // seals owner addresses (§4 "encrypted owner addresses")
 	proofKey      []byte      // keys owner-proof tokens
 	connectKey    []byte      // keys connect-mail Message-IDs (connect.go)
+	signerKey     []byte      // keys owners' recorded DKIM signers (signers.go)
 	newOwnerLimit int         // new owners per license per day; <= 0 is no cap
 	lapseHold     time.Duration
 	now           func() time.Time
@@ -250,8 +251,12 @@ func New(ctx context.Context, blobs Blobs, routingDataKey, addressMACKey []byte,
 	if err != nil {
 		return nil, err
 	}
+	signerKey, err := deriveKey(addressMACKey, ownerSignerInfo)
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{blobs: blobs, macKey: addressMACKey, aead: aead, ownerAEAD: ownerAEAD, proofKey: proofKey,
-		connectKey: connectKey, newOwnerLimit: DefaultNewOwnersPerDay, lapseHold: DefaultLapseHold, now: time.Now}
+		connectKey: connectKey, signerKey: signerKey, newOwnerLimit: DefaultNewOwnersPerDay, lapseHold: DefaultLapseHold, now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}

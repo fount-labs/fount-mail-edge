@@ -31,7 +31,7 @@ Strict MTA-STS and CAA make that visible in public logs afterwards. They don't p
 |---|---|
 | Mailbox ID, a keyed hash of the address. It appears in S3 object keys | Routing data, S3 keys |
 | Each address's public key, and the mailbox's request, owner-change, and passkey public keys | Routing data |
-| Keyed hashes of each owner address and of the license | Routing data |
+| Keyed hashes of each owner address, of a DKIM signer domain recorded for one, and of the license | Routing data |
 | The sequence counter per mailbox | Routing data |
 | Each message, sealed to the address's key | S3, until fetched or expired |
 | Each mailbox key's hash, and each boot's signing key | The write-once log bucket |
@@ -70,8 +70,8 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   worker sends (`fm.<26>.<token>@<domain>`), and the edge doesn't read those either: it holds no
   token key. A Cloud worker's tokens are a MAC under a key only the Cloud coordinator holds,
   apart from the address keys (decision 25), so rotating the address signing key never touches
-  them and a removed admin's copy of an old signing seed can't forge one. `fount+<token>@` is the exception: it's an
-  owner-proof reply, never mail for a mailbox.
+  them and a removed admin's copy of an old signing seed can't forge one. `fount+<token>@` is the exception: it's a
+  reply to an owner-proof mail an earlier release sent, never mail for a mailbox.
 - Each message is stored whole, sealed with HPKE to the address's key, with the envelope inside
   the encryption: the sender, the recipient, the sending server's IP, and its HELO name, so the
   broker can check SPF. `250` comes only after S3 confirms the write.
@@ -113,7 +113,25 @@ each route's signer, is `routes` in `internal/deviceapi/deviceapi.go`.
 address. Its Message-ID is a MAC the edge alone can make, over the worker, the owner and the
 time. The response gives only when it expires; the device learns the Message-ID from the
 owner's reply, and presents it on `PUT /routing` as that owner's proof. The edge never reads
-the reply. A proof is good for 24 hours, for that worker and owner only.
+the reply. A proof is good for 24 hours, for that worker and owner only. (`POST /connect` and
+`proofs` stay this release for the apps in the field, and go in the next.)
+
+**Owner proof.** `/send` mails only owners the edge has proved read their address. The proof is
+the owner's own mail: when the edge stores a message for a worker whose sender check has a
+signature that passes, is strong (no `l=`, not `t=y`, ed25519 or RSA of 1024 bits or more) and
+covers the required fields, from the From owner's signer, with the worker's address in the To or
+Cc it signs and a signed Date from 2 days before arrival to 1 hour after, the owner is proved
+(`internal/routing/signers.go`). The owner's signer is their address's domain, or the one
+recorded on `PUT /routing` as `"signers": {"<owner address>": "<domain>"}`, for mail signed by
+another domain, such as Google Workspace's `<domain>.<n>.gappssmtp.com`. Their own domain always
+counts as well. A recorded signer is kept as a keyed hash beside the owner. An entry equal to the owner's own
+domain clears it, any other domain sets it, and an owner listed with no entry keeps what's
+recorded, so a Desktop push that can't see a signer the coordinator recorded doesn't wipe it.
+Taking an owner off the list drops their signer with the rest of their state. A signer for an address not in `owners`, or one
+that isn't a lowercase domain, is 400 and nothing changes. New owners are mailed nothing; a
+"Reply to turn on email updates" mail an earlier release queued still sends, and its reply still
+proves. `/send` to an address that isn't an owner is 403 `not_owner`, and to an owner not yet
+proved 403 `not_proven`, each `{"error": "...", "code": "..."}`.
 
 ### Cloud coordinator
 
@@ -204,7 +222,7 @@ enrolled (409 `not_coordinated`):
   X25519 public key>"}`. Mail stored from then on seals to the new key; mail already stored stays
   sealed to the old one, which the coordinator keeps. The current key again is 409. Answers
   `{"mailbox_id", "decryption_key_sha256"}`.
-- `POST /coordinator/routing`, body `{"mailbox_id": "<hex>", "version", "owners", "proofs"}`,
+- `POST /coordinator/routing`, body `{"mailbox_id": "<hex>", "version", "owners", "signers", "proofs"}`,
   checked and answered as `PUT /routing`.
 - `POST /coordinator/pause`, body `{"mailbox_id": "<hex>", "paused": true|false}`: the same
   pause as `POST /pause`. Answers `{"mailbox_id", "paused"}`.

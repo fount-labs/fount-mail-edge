@@ -20,16 +20,18 @@ import (
 
 // Owners from M3 (design §10, §14). The owner list is only what the licensee's
 // device wrote, so before the edge mails an owner it proves the owner reads that
-// address itself: each new owner gets one fixed "Reply to turn on email updates"
-// mail whose reply address carries an edge token, and the edge records the proof
-// when the reply arrives. A new owner gets nothing but the proof mail until then,
-// and is mailable as soon as it arrives. A license can have more than one owner.
+// address itself. The proof is the owner's own mail (signers.go): a message to
+// the worker, signed by their domain, or the signer recorded for them, with the
+// worker in its signed To or Cc. The edge mails no one until then, and an owner
+// is mailable as soon as it arrives. A license can have more than one owner.
 // Every proved owner hears about a new one, because the closed app does pairing
 // and a bad build could pair an attacker.
 //
-// A connect reply (connect.go) is the other proof: the edge mailed the owner from
-// the worker, and the device hands back that mail's Message-ID once they reply.
-// An owner proved that way gets no proof mail; the notices stand.
+// Two older proofs still work this release. A connect reply (connect.go): the
+// edge mailed the owner from the worker, and the device hands back that mail's
+// Message-ID once they reply. And a reply to a "Reply to turn on email updates"
+// mail, whose reply address carries an edge token: new owners no longer get
+// one, but a token already mailed still proves its owner.
 //
 // The state is the license's, so it lives on the handle's record: a new worker
 // copies the first worker's owners, and copying one isn't a new owner. Each
@@ -66,12 +68,16 @@ type Owner struct {
 	Hash     []byte `json:"hash"`   // the address MAC, as in OwnerHashes
 	Sealed   []byte `json:"sealed"` // the address, sealed by sealOwner
 	AddedAt  int64  `json:"added_at"`
-	ProvedAt int64  `json:"proved_at,omitempty"` // when the edge saw the proof reply; 0 until then
+	ProvedAt int64  `json:"proved_at,omitempty"` // when the edge saw the owner's proof; 0 until then
+	// Signer is the keyed hash of the DKIM domain the owner's mail is signed by
+	// when it isn't their address's own (signers.go). Nil means their own.
+	Signer []byte `json:"signer,omitempty"`
 }
 
 func (o Owner) clone() Owner {
 	o.Hash = slices.Clone(o.Hash)
 	o.Sealed = slices.Clone(o.Sealed)
+	o.Signer = slices.Clone(o.Signer)
 	return o
 }
 
@@ -80,7 +86,8 @@ type NoticeKind string
 
 const (
 	// NoticeOwnerProof is the one fixed mail to a new owner: "Reply to turn on
-	// email updates", with the reply address from PendingNotice.ReplyTo.
+	// email updates", with the reply address from PendingNotice.ReplyTo. It's no
+	// longer queued; one queued by an earlier release still sends.
 	NoticeOwnerProof NoticeKind = "owner-proof"
 	// NoticeNewOwner tells a proved owner that About was added.
 	NoticeNewOwner NoticeKind = "new-owner"
@@ -159,16 +166,24 @@ func (s *Store) rootOf(m *Mailbox) *Mailbox {
 // nothing, except on a license from before M3, whose owners it records. A lower
 // version, or the stored version with a different list, is ErrStaleVersion.
 //
-// A new owner queues a proof mail to them, a new-owner notice to every proved
-// owner, and an owner-removed notice to every proved owner taken off. Those wait
-// in Notices for the send path. Once a license has had an owner, emptying the
-// list and adding one is a new owner like any other.
+// A new owner queues a new-owner notice to every proved owner, and an owner
+// removed queues an owner-removed notice to every proved owner taken off. Those
+// wait in Notices for the send path. Once a license has had an owner, emptying
+// the list and adding one is a new owner like any other.
+//
+// signers maps an owner address in owners to the DKIM domain their mail is
+// signed by, when it isn't their address's own. Each is recorded on the owner as
+// a keyed hash. An entry that is the owner's own domain clears it, and an owner
+// with no entry keeps whatever is recorded, so a device that can't see a signer
+// the coordinator recorded doesn't wipe it. A signer for an address not in owners, or one that isn't a lowercase
+// domain, is ErrSigner and nothing changes. A changed signer is written even at
+// the stored version.
 //
 // proofs are connect replies (connect.go) the device saw. Each must verify for
 // this worker, be within ConnectLifetime, and name an owner in owners, or the
 // whole write is ErrConnectProof and nothing changes. An owner a proof covers is
 // proved now, so a new one gets no proof mail. Every other rule stands.
-func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, proofs ...ConnectProof) error {
+func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, signers map[string]string, proofs ...ConnectProof) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refresh(ctx); err != nil {
@@ -185,6 +200,10 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 		hashes = append(hashes, h)
 		addrs[string(h)] = o
 	}
+	signed, err := s.checkSigners(owners, signers)
+	if err != nil {
+		return err
+	}
 	connected, err := s.checkConnect(mailboxID, hashes, proofs)
 	if err != nil {
 		return err
@@ -197,7 +216,7 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 		return ErrStaleVersion
 	}
 	root := s.rootOf(m)
-	next, err := s.planOwners(root, m, hashes, addrs, connected)
+	next, err := s.planOwners(root, m, hashes, addrs, signed, connected)
 	if err != nil {
 		return err
 	}
@@ -226,9 +245,11 @@ type ownerPlan struct {
 }
 
 // planOwners works out the license's owner state once m's owners are hashes.
-// connected are the owners a connect proof just proved. It returns nil when
-// nothing would change. Caller holds s.mu.
-func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]string, connected map[string]bool) (*ownerPlan, error) {
+// signed maps each of hashes with an entry in signers to its signer hash, nil
+// for their own domain; connected are the
+// owners a connect proof just proved. It returns nil when nothing would change.
+// Caller holds s.mu.
+func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]string, signed map[string][]byte, connected map[string]bool) (*ownerPlan, error) {
 	now := s.now().Unix()
 	present := map[string]bool{}
 	for _, r := range s.family(m) {
@@ -239,8 +260,10 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 			present[string(h)] = true
 		}
 	}
+	listed := map[string]bool{}
 	for _, h := range hashes {
 		present[string(h)] = true
+		listed[string(h)] = true
 	}
 
 	changed := false
@@ -257,6 +280,10 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 			o = o.clone()
 			if connected[string(o.Hash)] && o.ProvedAt == 0 {
 				o.ProvedAt = now
+				changed = true
+			}
+			if sig, ok := signed[string(o.Hash)]; ok && listed[string(o.Hash)] && !hmac.Equal(o.Signer, sig) {
+				o.Signer = slices.Clone(sig)
 				changed = true
 			}
 			p.state = append(p.state, o)
@@ -296,7 +323,7 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		if err != nil {
 			return nil, err
 		}
-		o := Owner{Hash: h, Sealed: sealed, AddedAt: now}
+		o := Owner{Hash: h, Sealed: sealed, AddedAt: now, Signer: slices.Clone(signed[string(h)])}
 		if !first {
 			p.adds = append(p.adds, now)
 			for _, r := range proved {
@@ -305,8 +332,6 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		}
 		if connected[string(h)] {
 			o.ProvedAt = now
-		} else {
-			p.notices = append(p.notices, Notice{Kind: NoticeOwnerProof, ToHash: h, To: sealed})
 		}
 		p.state = append(p.state, o)
 	}
@@ -332,7 +357,7 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 }
 
 // OwnerProven reports whether the edge may mail ownerHash on mailboxID's behalf:
-// it's an owner of that worker and the edge has seen their proof reply (§10, §14
+// it's an owner of that worker and the edge has seen their proof (§10, §14
 // "mail goes only to owners with the edge's own proof").
 // It is send.ProofChecker.
 func (s *Store) OwnerProven(mailboxID, ownerHash []byte) bool {

@@ -422,6 +422,20 @@ func tunnelListener(pins []gatewaytls.Pin, k *keys.Keys, addr string) (net.Liste
 	return gatewaytls.Listen(ln, k.DeviceAPITLSConfig(), pins), nil
 }
 
+// proveSender records the owner proof a stored message carries. A failure is
+// only logged: the message is stored either way, and the owner's next mail
+// proves them.
+func proveSender(rt *routing.Store) store.StoredHook {
+	return func(ctx context.Context, recipient string, check []byte) {
+		switch ok, err := rt.ProveBySender(ctx, recipient, check); {
+		case err != nil:
+			log.Printf("edge: owner proof by mail not recorded: %v", err)
+		case ok:
+			log.Printf("edge: an owner proved their address by mail")
+		}
+	}
+}
+
 // storage wires the durable layer. In production it is the real store over S3:
 // routing.Store (directory + key resolver + recipient checker + provisioner) and
 // the HPKE message store sealing each inbound message to the address key, with a
@@ -461,7 +475,8 @@ func storage(ctx context.Context, cfg *config.Config, k *keys.Keys, ops *operato
 		return nil, nil, nil, err
 	}
 	log.Printf("edge: storage=s3 endpoint=%s boot-id=%x", cfg.S3EndpointURL(), bootID)
-	st := store.New(rt, blobs, k.Sign, bootID, store.WithLogBlobs(logBlobs), store.WithSenderCheck(check))
+	st := store.New(rt, blobs, k.Sign, bootID, store.WithLogBlobs(logBlobs), store.WithSenderCheck(check),
+		store.WithStoredHook(proveSender(rt))) // an owner's signed mail proves them (routing/signers.go)
 	if bs, ok := st.(store.BootStore); ok {
 		if err := publishBoot(context.Background(), bs, bootRetries); err != nil {
 			return nil, nil, nil, fmt.Errorf("publish boot attestation (boot-id=%x): %w", bootID, err)

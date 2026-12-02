@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,12 +125,20 @@ type routingRequest struct {
 	Version uint64         `json:"version"`          // device-held routing version (§4), must be >= 1
 	Owners  []string       `json:"owners"`           // owner addresses; the edge stores only their keyed hashes
 	Proofs  []connectProof `json:"proofs,omitempty"` // connect replies the device saw (POST /connect)
+	// Signers maps an owner address to the DKIM domain their mail is signed by,
+	// when it isn't their address's own. Their own domain clears a recorded
+	// signer; an owner with no entry keeps it.
+	Signers map[string]string `json:"signers,omitempty"`
 }
 
 type connectProof struct {
 	Owner     string `json:"owner"`
 	MessageID string `json:"messageId"` // the connect mail's Message-ID, with or without <>
 }
+
+// errSigners is the routing write's answer to a signer for an address that
+// isn't one of its owners, or a domain that isn't a lowercase domain.
+const errSigners = "signers must map owner addresses to lowercase domains"
 
 // errConnectProof is PUT /routing's answer to any proof that doesn't hold.
 const errConnectProof = "connect proof invalid or expired"
@@ -172,6 +181,16 @@ func (a *API) writeOwners(w http.ResponseWriter, r *http.Request, mailboxID []by
 			return
 		}
 	}
+	if len(req.Signers) > len(req.Owners) {
+		writeErr(w, http.StatusBadRequest, errSigners)
+		return
+	}
+	for addr, domain := range req.Signers {
+		if !routing.ValidSignerDomain(domain) || !slices.ContainsFunc(req.Owners, func(o string) bool { return strings.EqualFold(strings.TrimSpace(o), strings.TrimSpace(addr)) }) {
+			writeErr(w, http.StatusBadRequest, errSigners)
+			return
+		}
+	}
 	if len(req.Proofs) > maxOwners {
 		writeErr(w, http.StatusUnprocessableEntity, errConnectProof)
 		return
@@ -185,8 +204,11 @@ func (a *API) writeOwners(w http.ResponseWriter, r *http.Request, mailboxID []by
 		}
 		proofs = append(proofs, routing.ConnectProof{Owner: p.Owner, IssuedAt: issued, MAC: mac})
 	}
-	err := a.mutator.SetOwners(r.Context(), mailboxID, req.Version, req.Owners, proofs...)
+	err := a.mutator.SetOwners(r.Context(), mailboxID, req.Version, req.Owners, req.Signers, proofs...)
 	switch {
+	case errors.Is(err, routing.ErrSigner):
+		writeErr(w, http.StatusBadRequest, errSigners)
+		return
 	case errors.Is(err, routing.ErrConnectProof):
 		writeErr(w, http.StatusUnprocessableEntity, errConnectProof)
 		return

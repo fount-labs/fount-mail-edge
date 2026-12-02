@@ -268,3 +268,48 @@ func TestVerdictFields(t *testing.T) {
 		t.Fatalf("failed %v", f)
 	}
 }
+
+// SignedBy holds for a strong, covering signature from the domain asked about,
+// aligned or not, with the recipient signed and the signed date in the window.
+func TestSignedBy(t *testing.T) {
+	vs := vectors(t)
+	v := checkVector(t, vs["ed25519 relaxed"])
+	if !v.SignedBy("example.com", recipient) || !v.SignedBy("EXAMPLE.com", "Worker@fountbox.com") {
+		t.Fatal("aligned signature doesn't count")
+	}
+	if v.SignedBy("example.org", recipient) || v.SignedBy("", recipient) || v.SignedBy("example.com", "other@fountbox.com") {
+		t.Fatal("wrong domain or recipient counts")
+	}
+	other := checkVector(t, vs["signature from another domain"])
+	if !other.SignedBy("example.org", recipient) || !other.SignedBy("example.com", recipient) {
+		t.Fatalf("a non-aligned signer doesn't count: %+v", other.DKIM)
+	}
+	for _, name := range []string{"body length", "testing key", "tampered body", "no key", "rsa-sha1", "temp DNS", "expired"} {
+		if checkVector(t, vs[name]).SignedBy("example.com", recipient) {
+			t.Errorf("%s counts", name)
+		}
+	}
+	cc := vs["ed25519 relaxed"]
+	cc.Raw = "Cc: " + recipient + "\r\n" + cc.Raw
+	if checkVector(t, cc).SignedBy("example.com", recipient) {
+		t.Error("an unsigned Cc counts")
+	}
+	for _, at := range []time.Time{received.Add(MaxDateAge + time.Minute), received.Add(-MaxDateAhead - time.Minute)} {
+		late, err := Check(Input{Raw: []byte(vs["ed25519 relaxed"].Raw), Recipient: recipient, ReceivedAt: at}, vs["ed25519 relaxed"].lookup)
+		if err != nil || late.SignedBy("example.com", recipient) {
+			t.Errorf("date out of window at %v counts", at)
+		}
+	}
+}
+
+func TestParse(t *testing.T) {
+	b, _ := json.Marshal(checkVector(t, vectors(t)["ed25519 relaxed"]))
+	if v, ok := Parse(b); !ok || !v.SignedBy("example.com", recipient) {
+		t.Fatalf("parse %v", ok)
+	}
+	for _, b := range [][]byte{Failed("x"), []byte(`{"v":2,"checked_by":"edge"}`), []byte(`nope`)} {
+		if _, ok := Parse(b); ok {
+			t.Errorf("%s parsed", b)
+		}
+	}
+}

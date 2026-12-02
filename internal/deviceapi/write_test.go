@@ -396,6 +396,39 @@ func TestPutRouting(t *testing.T) {
 	}
 }
 
+// signers name the DKIM domain an owner's mail is signed by. One for an address
+// that isn't an owner, or that isn't a lowercase domain, is refused whole.
+func TestPutRoutingSigners(t *testing.T) {
+	rt, _ := newRoutingStore(t)
+	api, _ := mutatorAPI(t, rt)
+	mb := createMbox(t, rt, "worker@fountbox.com", "lic-1")
+	put := func(body, nonce string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, signedRequest(t, mb.owner, mb.idHex, "PUT", "/routing", []byte(body), time.Now(), nonce))
+		return rec
+	}
+	if rec := put(`{"version":1,"owners":["Jane@Example.com"],"signers":{"jane@example.com":"example-com.0.gappssmtp.com"}}`, "s1"); rec.Code != http.StatusOK {
+		t.Fatalf("signers: %d %s", rec.Code, rec.Body)
+	}
+	if snap, _ := rt.Snapshot(mb.id); len(snap.OwnerState) != 1 || len(snap.OwnerState[0].Signer) != 32 {
+		t.Fatalf("owner state %+v", snap.OwnerState)
+	}
+	for i, body := range []string{
+		`{"version":2,"owners":["jane@example.com"],"signers":{"bob@example.com":"example.net"}}`,
+		`{"version":2,"owners":["jane@example.com"],"signers":{"jane@example.com":"Example.net"}}`,
+		`{"version":2,"owners":["jane@example.com"],"signers":{"jane@example.com":"not a domain"}}`,
+		`{"version":2,"owners":[],"signers":{"jane@example.com":"example.net"}}`,
+	} {
+		rec := put(body, fmt.Sprintf("b%d", i))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "signers") {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if snap, _ := rt.Snapshot(mb.id); snap.RoutingVersion != 1 {
+		t.Fatalf("a refused write changed the version to %d", snap.RoutingVersion)
+	}
+}
+
 func TestPutRoutingVersionZero(t *testing.T) {
 	rt, _ := newRoutingStore(t)
 	api, _ := mutatorAPI(t, rt)

@@ -87,6 +87,15 @@ func TestSendRouteErrors(t *testing.T) {
 			t.Errorf("%v: %d, want %d", err, rec.Code, code)
 		}
 	}
+	for err, code := range map[error]string{send.ErrNotOwner: "not_owner", send.ErrNotProven: "not_proven"} {
+		api, priv, keyID := sendAPI(t, &fakeSender{err: err})
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, signedRequest(t, priv, keyID, "POST", "/send", []byte(`{"message":"eA=="}`), time.Now(), "c"))
+		var body map[string]string
+		if json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["code"] != code || body["error"] != err.Error() {
+			t.Errorf("%v: body %s", err, rec.Body)
+		}
+	}
 	api, priv, keyID := sendAPI(t, &fakeSender{})
 	rec := httptest.NewRecorder()
 	api.ServeHTTP(rec, signedRequest(t, priv, keyID, "POST", "/send", []byte(`{}`), time.Now(), "e"))

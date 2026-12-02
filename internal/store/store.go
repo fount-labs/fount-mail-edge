@@ -204,6 +204,7 @@ type realStore struct {
 	maxMailbox int64         // per-mailbox storage cap; <=0 is unlimited
 	retention  time.Duration // unfetched-mail hold; <=0 disables the sweep
 	check      SenderCheck   // nil stores a check that says there was none
+	stored     StoredHook    // nil: nothing runs after a store
 }
 
 // Option tunes a realStore built by New.
@@ -223,6 +224,15 @@ type SenderCheck func(ctx context.Context, raw []byte, recipient string, receive
 
 // WithSenderCheck checks each message's sender before it's sealed (§9).
 func WithSenderCheck(c SenderCheck) Option { return func(s *realStore) { s.check = c } }
+
+// StoredHook runs once a message is durably stored, with the address it was
+// delivered to and its sealed sender check. It can't fail the store: the message
+// is already kept. Routing records the sender's proof with it (no-connect-email
+// plan, interface 2).
+type StoredHook func(ctx context.Context, recipient string, check []byte)
+
+// WithStoredHook runs h after each message is stored.
+func WithStoredHook(h StoredHook) Option { return func(s *realStore) { s.stored = h } }
 
 // WithLogBlobs sends the boot log and mailbox-key log to their own bucket (§4).
 // Object Lock needs versioning, which the mail bucket must not have. Without it
@@ -302,6 +312,9 @@ func (s *realStore) Put(ctx context.Context, env Envelope, raw []byte) (string, 
 	key := mailObjectKey(addr.MailboxID, hex.EncodeToString(edgeID))
 	if err := s.blobs.Put(ctx, key, msg.MarshalSigned(s.sign)); err != nil {
 		return "", s.void(ctx, msg, fmt.Errorf("blob put: %w", err))
+	}
+	if s.stored != nil {
+		s.stored(ctx, env.Recipient, check)
 	}
 	return hex.EncodeToString(edgeID), nil
 }
