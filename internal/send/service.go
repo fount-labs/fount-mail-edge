@@ -42,7 +42,8 @@ type Service struct {
 	once sync.Once
 }
 
-// Send delivers raw from the worker mailboxID. A non-nil error means nothing was
+// Send delivers raw from the worker mailboxID, with Auto-Submitted added if raw
+// has none; Dedupe still keys and hashes raw as posted. A non-nil error means nothing was
 // sent this time; otherwise each recipient has its own result. A repeat of a
 // Message-ID returns the first send's results, re-attempting only recipients
 // that ended Temporary (see Dedupe).
@@ -58,7 +59,7 @@ func (s *Service) Send(ctx context.Context, mailboxID, raw []byte) ([]Result, er
 		if err := commit(); err != nil {
 			return nil, err
 		}
-		return s.Out.Transmit(ctx, sub.From, sub.Recipients, sub.Raw)
+		return s.Out.Transmit(ctx, sub.From, sub.Recipients, WithAutoSubmitted(sub.Raw))
 	})
 }
 
@@ -81,7 +82,7 @@ func (s *Service) SendInvite(ctx context.Context, mailboxID, raw []byte) ([]Resu
 		}
 		// Counts only, as Outbox logs: never the address.
 		log.Printf("send: a team invite, %d recipient", len(sub.Recipients))
-		return s.Out.Transmit(ctx, sub.From, sub.Recipients, sub.Raw)
+		return s.Out.Transmit(ctx, sub.From, sub.Recipients, WithAutoSubmitted(sub.Raw))
 	})
 }
 

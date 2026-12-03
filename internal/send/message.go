@@ -9,9 +9,6 @@ import (
 	"github.com/fount-labs/fount-mail-edge/internal/header"
 )
 
-// MaxRecipients caps the owners one message can go to.
-const MaxRecipients = 10
-
 // forbidden are fields the device may not write. The edge adds DKIM itself, and
 // the rest either name a party the edge doesn't check (Bcc, Sender) or claim a
 // route the message didn't take.
@@ -27,7 +24,7 @@ var forbidden = []string{
 var singletons = []string{
 	"from", "to", "cc", "subject", "date", "message-id", "reply-to",
 	"in-reply-to", "references", "mime-version", "content-type",
-	"content-transfer-encoding",
+	"content-transfer-encoding", "auto-submitted",
 }
 
 var required = []string{"from", "to", "subject", "date", "message-id"}
@@ -106,8 +103,33 @@ func Parse(raw []byte) (*Message, error) {
 	if len(m.Recipients) == 0 {
 		return nil, errors.New("no recipients")
 	}
-	if len(m.Recipients) > MaxRecipients {
-		return nil, fmt.Errorf("more than %d recipients", MaxRecipients)
+	if as := header.Get(fields, "auto-submitted"); len(as) == 1 && autoSubmittedValue(as[0].Value()) == "no" {
+		return nil, errors.New("Auto-Submitted can't be no: every message the edge sends is automatic")
 	}
 	return m, nil
+}
+
+// autoSubmitted is the field the edge adds to every message it sends that
+// doesn't carry one (RFC 3834 §5): an agent's reply is automatic mail, so an
+// auto-responder on the other side doesn't answer it and start a loop (design
+// §14, §15).
+const autoSubmitted = "Auto-Submitted: auto-generated\r\n"
+
+// autoSubmittedValue is a field value's keyword, lowercased, without its
+// parameters or comments.
+func autoSubmittedValue(v string) string {
+	v, _, _ = strings.Cut(v, ";")
+	v, _, _ = strings.Cut(v, "(")
+	return strings.ToLower(strings.TrimSpace(v))
+}
+
+// WithAutoSubmitted returns raw with Auto-Submitted: auto-generated in front
+// if it has no Auto-Submitted field, or raw itself. raw is a message Parse
+// accepted, so a field it has isn't "no".
+func WithAutoSubmitted(raw []byte) []byte {
+	fields, _, err := header.Split(raw)
+	if err != nil || len(header.Get(fields, "auto-submitted")) > 0 {
+		return raw
+	}
+	return append([]byte(autoSubmitted), raw...)
 }

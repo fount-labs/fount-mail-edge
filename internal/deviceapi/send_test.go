@@ -72,7 +72,6 @@ func TestSendRouteErrors(t *testing.T) {
 		send.ErrNotProven:                       http.StatusForbidden,
 		send.ErrLapsed:                          http.StatusForbidden,
 		send.ErrPaused:                          http.StatusForbidden,
-		send.ErrRateLimited:                     http.StatusTooManyRequests,
 		send.ErrSendInProgress:                  http.StatusConflict,
 		send.ErrMessageIDReused:                 http.StatusConflict,
 		send.ErrSendInDoubt:                     http.StatusConflict,

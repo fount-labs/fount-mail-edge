@@ -79,7 +79,7 @@ func (c *testClock) add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-func dedupeRig(t *testing.T, perWorker int, owners ...string) (*Service, *fakeOut, *testClock, []byte) {
+func dedupeRig(t *testing.T, owners ...string) (*Service, *fakeOut, *testClock, []byte) {
 	t.Helper()
 	if len(owners) == 0 {
 		owners = []string{"pat@smithcpa.com"}
@@ -88,7 +88,7 @@ func dedupeRig(t *testing.T, perWorker int, owners ...string) (*Service, *fakeOu
 	clk := &testClock{t: time.Unix(1_800_000_000, 0)}
 	out := &fakeOut{}
 	return &Service{
-		Policy: NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com", PerWorker: perWorker, PerLicense: 1000}),
+		Policy: NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com"}),
 		Out:    out,
 		Dedupe: NewDedupe(DedupeOptions{Now: clk.now}),
 	}, out, clk, id
@@ -109,7 +109,7 @@ func mustSend(t *testing.T, svc *Service, id, raw []byte) []Result {
 
 // A repeat answers from the record: no second delivery, no second token.
 func TestDedupeRepeatReturnsFirstResults(t *testing.T) {
-	svc, out, _, id := dedupeRig(t, 2)
+	svc, out, _, id := dedupeRig(t)
 	out.set("pat@smithcpa.com", Sent)
 	first := mustSend(t, svc, id, good())
 	for i := 0; i < 5; i++ {
@@ -121,15 +121,10 @@ func TestDedupeRepeatReturnsFirstResults(t *testing.T) {
 	if out.n() != 1 {
 		t.Fatalf("%d transmits, want 1", out.n())
 	}
-	// The worker's budget is 2: the repeats spent none of it.
-	mustSend(t, svc, id, withID(good(), "2@fountbox.com"))
-	if _, err := svc.Send(context.Background(), id, withID(good(), "3@fountbox.com")); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("third distinct message: %v, want rate limited", err)
-	}
 }
 
 func TestDedupeDifferentMessageIDSends(t *testing.T) {
-	svc, out, _, id := dedupeRig(t, 10)
+	svc, out, _, id := dedupeRig(t)
 	mustSend(t, svc, id, good())
 	mustSend(t, svc, id, withID(good(), "2@fountbox.com"))
 	mustSend(t, svc, id, withID(good(), "3@fountbox.com"))
@@ -140,7 +135,7 @@ func TestDedupeDifferentMessageIDSends(t *testing.T) {
 
 // The same Message-ID with other bytes is refused, not answered from the record.
 func TestDedupeMessageIDReused(t *testing.T) {
-	svc, out, _, id := dedupeRig(t, 10)
+	svc, out, _, id := dedupeRig(t)
 	mustSend(t, svc, id, good())
 	other := []byte(strings.Replace(string(good()), "Your result is ready.", "Something else.", 1))
 	if _, err := svc.Send(context.Background(), id, other); !errors.Is(err, ErrMessageIDReused) {
@@ -152,7 +147,7 @@ func TestDedupeMessageIDReused(t *testing.T) {
 }
 
 func TestDedupeTTLExpiry(t *testing.T) {
-	svc, out, clk, id := dedupeRig(t, 2)
+	svc, out, clk, id := dedupeRig(t)
 	mustSend(t, svc, id, good())
 	clk.add(DefaultDedupeTTL - time.Second)
 	mustSend(t, svc, id, good())
@@ -172,7 +167,7 @@ func TestDedupeTTLExpiry(t *testing.T) {
 // A repeat during the first send waits for it, and gets its results; the first
 // keeps delivering when its own caller hangs up.
 func TestDedupeInFlightRepeatWaits(t *testing.T) {
-	svc, out, _, id := dedupeRig(t, 10)
+	svc, out, _, id := dedupeRig(t)
 	out.entered, out.release = make(chan struct{}, 4), make(chan struct{})
 
 	firstCtx, hangUp := context.WithCancel(context.Background())
@@ -211,7 +206,7 @@ func TestDedupeInFlightRepeatWaits(t *testing.T) {
 
 // A repeat whose caller gives up while the first is in flight hears so.
 func TestDedupeInFlightRepeatGivesUp(t *testing.T) {
-	svc, out, _, id := dedupeRig(t, 10)
+	svc, out, _, id := dedupeRig(t)
 	out.entered, out.release = make(chan struct{}, 4), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -236,7 +231,7 @@ func TestDedupeInFlightRepeatGivesUp(t *testing.T) {
 // A repeat re-attempts the recipients that ended Temporary, and only those;
 // that re-attempt is a delivery, so it spends a token.
 func TestDedupeRetriesOnlyTemporary(t *testing.T) {
-	svc, out, _, id := dedupeRig(t, 3, "pat@smithcpa.com", "jo@smithcpa.com", "al@smithcpa.com")
+	svc, out, _, id := dedupeRig(t, "pat@smithcpa.com", "jo@smithcpa.com", "al@smithcpa.com")
 	raw := good("Cc: jo@smithcpa.com, al@smithcpa.com")
 	out.set("jo@smithcpa.com", Temporary)
 	out.set("al@smithcpa.com", Permanent)
@@ -266,10 +261,6 @@ func TestDedupeRetriesOnlyTemporary(t *testing.T) {
 	mustSend(t, svc, id, raw)
 	if out.n() != 3 {
 		t.Fatalf("a settled repeat transmitted: %v", out.calls)
-	}
-	// The first send and two re-attempts spent the worker's 3 tokens.
-	if _, err := svc.Send(context.Background(), id, withID(raw, "2@fountbox.com")); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("budget after re-attempts: %v", err)
 	}
 }
 
@@ -301,7 +292,7 @@ func TestDedupeReattemptChecksPolicy(t *testing.T) {
 
 // A send that sent nothing leaves no record, so its retry is a fresh send.
 func TestDedupeFailedSendLeavesNoRecord(t *testing.T) {
-	svc, out, _, id := dedupeRig(t, 10)
+	svc, out, _, id := dedupeRig(t)
 	out.err = fmt.Errorf("link: %w", ErrOff)
 	if _, err := svc.Send(context.Background(), id, good()); !errors.Is(err, ErrOff) {
 		t.Fatalf("off: %v", err)

@@ -31,7 +31,7 @@ import (
 var Signed = []string{
 	"from", "to", "cc", "subject", "date", "message-id", "reply-to",
 	"in-reply-to", "references", "mime-version", "content-type",
-	"content-transfer-encoding",
+	"content-transfer-encoding", "auto-submitted",
 }
 
 // oversigned are listed one extra time, so a relay that adds a second copy breaks

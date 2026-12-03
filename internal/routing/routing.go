@@ -129,8 +129,7 @@ type Mailbox struct {
 	// an owner is the license's and a new worker copies its owners. See owners.go.
 	OwnersSeen bool     `json:"owners_seen,omitempty"` // the license has had owners, so the next one isn't its first
 	OwnerState []Owner  `json:"owner_state,omitempty"`
-	OwnerAdds  []int64  `json:"owner_adds,omitempty"` // when each new owner of the last day was added, for the daily cap
-	Notices    []Notice `json:"notices,omitempty"`    // owner mail waiting for the send path
+	Notices    []Notice `json:"notices,omitempty"` // owner mail waiting for the send path
 }
 
 // root is the id shared by a handle and its workers.
@@ -164,13 +163,12 @@ type Store struct {
 	aead   cipher.AEAD
 	backup *backup
 
-	ownerAEAD     cipher.AEAD // seals owner addresses (§4 "encrypted owner addresses")
-	proofKey      []byte      // keys owner-proof tokens
-	connectKey    []byte      // keys connect-mail Message-IDs (connect.go)
-	signerKey     []byte      // keys owners' recorded DKIM signers (signers.go)
-	newOwnerLimit int         // new owners per license per day; <= 0 is no cap
-	lapseHold     time.Duration
-	now           func() time.Time
+	ownerAEAD  cipher.AEAD // seals owner addresses (§4 "encrypted owner addresses")
+	proofKey   []byte      // keys owner-proof tokens
+	connectKey []byte      // keys connect-mail Message-IDs (connect.go)
+	signerKey  []byte      // keys owners' recorded DKIM signers (signers.go)
+	lapseHold  time.Duration
+	now        func() time.Time
 
 	mu    sync.Mutex
 	data  *Data
@@ -256,7 +254,7 @@ func New(ctx context.Context, blobs Blobs, routingDataKey, addressMACKey []byte,
 		return nil, err
 	}
 	s := &Store{blobs: blobs, macKey: addressMACKey, aead: aead, ownerAEAD: ownerAEAD, proofKey: proofKey,
-		connectKey: connectKey, signerKey: signerKey, newOwnerLimit: DefaultNewOwnersPerDay, lapseHold: DefaultLapseHold, now: time.Now}
+		connectKey: connectKey, signerKey: signerKey, lapseHold: DefaultLapseHold, now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -503,7 +501,6 @@ func (m *Mailbox) clone() Mailbox {
 	for i := range c.OwnerState {
 		c.OwnerState[i] = c.OwnerState[i].clone()
 	}
-	c.OwnerAdds = slices.Clone(m.OwnerAdds)
 	c.Notices = slices.Clone(m.Notices)
 	for i := range c.Notices {
 		c.Notices[i] = c.Notices[i].clone()

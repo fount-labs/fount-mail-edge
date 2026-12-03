@@ -9,7 +9,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -138,25 +137,6 @@ func TestConnectProofKeepsTheOtherOwnerRules(t *testing.T) {
 	}
 	if !f.s.OwnerProven(f.id, f.hash("bob@example.com")) {
 		t.Fatal("a connected new owner wasn't mailable at once")
-	}
-	m, _ := f.s.Snapshot(f.id)
-	if len(m.OwnerAdds) != 1 {
-		t.Fatalf("owner adds %v, want bob counted", m.OwnerAdds)
-	}
-}
-
-func TestConnectProofCountsTowardTheDailyCap(t *testing.T) {
-	f := newOwnerFixture(t)
-	f.set(t, f.id, 1, "jane@example.com")
-	owners := []string{"jane@example.com"}
-	var proofs []routing.ConnectProof
-	for i := range routing.DefaultNewOwnersPerDay + 1 {
-		o := "o" + strconv.Itoa(i) + "@example.com"
-		owners = append(owners, o)
-		proofs = append(proofs, f.proof(o, f.clk.t))
-	}
-	if err := f.s.SetOwners(context.Background(), f.id, 2, owners, nil, proofs...); !errors.Is(err, routing.ErrOwnerLimit) {
-		t.Fatalf("over the cap with proofs: %v", err)
 	}
 }
 

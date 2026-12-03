@@ -99,14 +99,14 @@ func TestPolicyLapsedAndProof(t *testing.T) {
 	}
 }
 
-// A paused worker can't send, and the refusal costs nothing from its budget.
+// A paused worker can't send.
 func TestPolicyPaused(t *testing.T) {
 	dir, id := newDir("pat@smithcpa.com")
 	key := hex.EncodeToString(id)
 	m := dir.boxes[key]
 	m.Paused = true
 	dir.boxes[key] = m
-	p := NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com", PerWorker: 1})
+	p := NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com"})
 	for i := 0; i < 3; i++ {
 		if err := p.Check(id, parsed(t, good())); !errors.Is(err, ErrPaused) {
 			t.Fatalf("paused: %v", err)
@@ -126,33 +126,14 @@ var (
 	_ ProofChecker = (*routing.Store)(nil).OwnerProven
 )
 
-func TestPolicyLimits(t *testing.T) {
+// There's no sending cap (design §14, "No send caps").
+func TestPolicyHasNoSendCap(t *testing.T) {
 	dir, id := newDir("pat@smithcpa.com")
-	p := NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com", PerWorker: 3, PerLicense: 100})
+	p := NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com"})
 	m := parsed(t, good())
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 1000; i++ {
 		if err := p.Check(id, m); err != nil {
 			t.Fatalf("send %d: %v", i, err)
 		}
-	}
-	if err := p.Check(id, m); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("4th send: %v", err)
-	}
-	// A refused message costs nothing.
-	p = NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com", PerWorker: 1})
-	bad := parsed(t, good("Cc: stranger@example.net"))
-	for i := 0; i < 5; i++ {
-		_ = p.Check(id, bad)
-	}
-	if err := p.Check(id, m); err != nil {
-		t.Fatalf("budget spent by refused messages: %v", err)
-	}
-
-	// The license budget is shared by every worker on it.
-	p = NewPolicy(PolicyOptions{Directory: dir, MailDomain: "@fountbox.com", PerWorker: 10, PerLicense: 2})
-	_ = p.Check(id, m)
-	_ = p.Check(id, m)
-	if err := p.Check(id, m); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("license cap: %v", err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fount-labs/fount-mail-edge/internal/dkim"
+	"github.com/fount-labs/fount-mail-edge/internal/header"
 )
 
 // ErrOff means sending is off where the message would be signed: in a split edge,
@@ -87,7 +88,8 @@ func (o *Outbox) Transmit(ctx context.Context, from string, recipients []string,
 
 // CheckHandoff is what the signer checks again, whoever decided to send: raw has
 // the shape Parse accepts, its one From is from and in domain, and recipients
-// are some of its To and Cc, none in domain, at most MaxRecipients, no repeats.
+// are some of its To and Cc, none in domain, no repeats, and it carries
+// Auto-Submitted (WithAutoSubmitted).
 // It doesn't replace Policy, which alone knows who owns a worker.
 func CheckHandoff(domain, from string, recipients []string, raw []byte) error {
 	m, err := Parse(raw)
@@ -98,7 +100,10 @@ func CheckHandoff(domain, from string, recipients []string, raw []byte) error {
 	if domain == "" || from != m.From || !strings.HasSuffix(from, domain) {
 		return fmt.Errorf("%w: the sender isn't the message's From in %s", ErrBadMessage, domain)
 	}
-	if len(recipients) == 0 || len(recipients) > MaxRecipients {
+	if fields, _, err := header.Split(raw); err != nil || len(header.Get(fields, "auto-submitted")) != 1 {
+		return fmt.Errorf("%w: no Auto-Submitted field", ErrBadMessage)
+	}
+	if len(recipients) == 0 {
 		return fmt.Errorf("%w: %d recipients", ErrBadMessage, len(recipients))
 	}
 	for i, r := range recipients {

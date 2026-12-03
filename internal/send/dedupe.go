@@ -18,9 +18,9 @@ import (
 	"time"
 )
 
-// Dedupe defaults. Per-worker sends are capped at DefaultPerWorkerPerDay, so an
-// entry per send for a day is small; the cap only stops a flood of workers
-// growing memory without bound. Past them, the durable record answers.
+// Dedupe defaults. An entry per send for a day is small; the cap only stops a
+// flood of sends growing memory without bound. Past them, the durable record
+// answers.
 const (
 	DefaultDedupeTTL = 24 * time.Hour
 	DefaultDedupeMax = 20000

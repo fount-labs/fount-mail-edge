@@ -16,8 +16,9 @@ import (
 	"github.com/fount-labs/fount-mail-edge/internal/webauthn"
 )
 
-// maxOwners caps a PUT /routing owner list. The owner list is small by design
-// (§14 sending limits); a cap keeps a signed request from bloating the object.
+// maxOwners caps a PUT /routing owner list, and so a message's recipients: the
+// owner list is small by design, and a cap keeps a signed request from bloating
+// the object.
 const maxOwners = 256
 
 type addressRequest struct {
@@ -217,7 +218,7 @@ func (a *API) writeOwners(w http.ResponseWriter, r *http.Request, mailboxID []by
 		return
 	case errors.Is(err, routing.ErrOwnerLimit):
 		w.Header().Set("Retry-After", "3600")
-		writeErr(w, http.StatusTooManyRequests, "new-owner limit reached, retry later")
+		writeErr(w, http.StatusTooManyRequests, "too many owner notices are waiting to send, retry later")
 		return
 	case errors.Is(err, routing.ErrNoMailbox):
 		writeErr(w, http.StatusNotFound, "no such mailbox")
