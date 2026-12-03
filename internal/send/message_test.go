@@ -45,24 +45,25 @@ func TestParseRefuses(t *testing.T) {
 	}
 	with := func(h ...string) []byte { return msg(append(append([]string{}, h...), base...)...) }
 	cases := map[string][]byte{
-		"no From":           msg(base...),
-		"two From fields":   with("From: "+worker, "From: "+worker),
-		"two mailboxes":     with("From: " + worker + ", other@fountbox.com"),
-		"group":             with("From: team: " + worker + ";"),
-		"comment":           with("From: " + worker + " (the worker)"),
-		"encoded word":      with("From: =?utf-8?q?AP?= <" + worker + ">"),
-		"quoted local part": with(`From: "ap"@fountbox.com`),
-		"Bcc":               with("From: "+worker, "Bcc: stranger@example.net"),
-		"Sender":            with("From: "+worker, "Sender: stranger@example.net"),
-		"own DKIM":          with("From: "+worker, "DKIM-Signature: v=1"),
-		"Resent-To":         with("From: "+worker, "Resent-To: stranger@example.net"),
-		"two Subjects":      with("From: "+worker, "Subject: again"),
-		"Reply-To stranger": with("From: "+worker, "Reply-To: stranger@example.net"),
-		"8-bit body":        []byte("From: " + worker + "\r\n" + strings.Join(base, "\r\n") + "\r\n\r\ncaf\xc3\xa9\r\n"),
-		"too many":          with("From: "+worker, "Cc: "+manyAddrs(MaxRecipients)),
-		"bare LF":           []byte("From: " + worker + "\n" + strings.Join(base, "\r\n") + "\r\n\r\n"),
-		"no Message-ID":     msg("From: "+worker, "To: pat@smithcpa.com", "Subject: s", "Date: x"),
-		"empty Message-ID":  msg("From: "+worker, "To: pat@smithcpa.com", "Subject: s", "Date: x", "Message-ID: "),
+		"no From":            msg(base...),
+		"two From fields":    with("From: "+worker, "From: "+worker),
+		"two mailboxes":      with("From: " + worker + ", other@fountbox.com"),
+		"group":              with("From: team: " + worker + ";"),
+		"comment":            with("From: " + worker + " (the worker)"),
+		"encoded word":       with("From: =?utf-8?q?AP?= <" + worker + ">"),
+		"quoted local part":  with(`From: "ap"@fountbox.com`),
+		"Bcc":                with("From: "+worker, "Bcc: stranger@example.net"),
+		"Sender":             with("From: "+worker, "Sender: stranger@example.net"),
+		"own DKIM":           with("From: "+worker, "DKIM-Signature: v=1"),
+		"Resent-To":          with("From: "+worker, "Resent-To: stranger@example.net"),
+		"two Subjects":       with("From: "+worker, "Subject: again"),
+		"Reply-To stranger":  with("From: "+worker, "Reply-To: stranger@example.net"),
+		"8-bit body":         []byte("From: " + worker + "\r\n" + strings.Join(base, "\r\n") + "\r\n\r\ncaf\xc3\xa9\r\n"),
+		"Auto-Submitted no":  with("From: "+worker, "Auto-Submitted: no"),
+		"two Auto-Submitted": with("From: "+worker, "Auto-Submitted: auto-generated", "Auto-Submitted: auto-replied"),
+		"bare LF":            []byte("From: " + worker + "\n" + strings.Join(base, "\r\n") + "\r\n\r\n"),
+		"no Message-ID":      msg("From: "+worker, "To: pat@smithcpa.com", "Subject: s", "Date: x"),
+		"empty Message-ID":   msg("From: "+worker, "To: pat@smithcpa.com", "Subject: s", "Date: x", "Message-ID: "),
 	}
 	for name, raw := range cases {
 		if _, err := Parse(raw); err == nil {
@@ -113,7 +114,7 @@ func FuzzParse(f *testing.F) {
 			return
 		}
 		// Whatever is accepted names one sender and only plain addresses.
-		if len(m.Recipients) == 0 || len(m.Recipients) > MaxRecipients {
+		if len(m.Recipients) == 0 {
 			t.Fatalf("%d recipients", len(m.Recipients))
 		}
 		for _, a := range append([]string{m.From}, m.Recipients...) {
@@ -144,4 +145,27 @@ func manyAddrs(n int) string {
 		a = append(a, fmt.Sprintf("r%d@example.com", i))
 	}
 	return strings.Join(a, ", ")
+}
+
+// There's no recipient cap: Policy alone decides who may receive a message.
+func TestParseManyRecipients(t *testing.T) {
+	m, err := Parse(good("Cc: " + manyAddrs(40)))
+	if err != nil || len(m.Recipients) != 41 {
+		t.Fatalf("%v, %d recipients", err, len(m.Recipients))
+	}
+}
+
+func TestWithAutoSubmitted(t *testing.T) {
+	stamped := WithAutoSubmitted(good())
+	if !strings.HasPrefix(string(stamped), "Auto-Submitted: auto-generated\r\n") {
+		t.Fatalf("not stamped: %q", stamped[:40])
+	}
+	if _, err := Parse(stamped); err != nil {
+		t.Fatalf("stamped message: %v", err)
+	}
+	// A message that has one keeps it, once.
+	own := good("Auto-Submitted: auto-replied")
+	if got := WithAutoSubmitted(own); string(got) != string(own) {
+		t.Fatalf("restamped: %q", got)
+	}
 }

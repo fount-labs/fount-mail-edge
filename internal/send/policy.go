@@ -13,21 +13,13 @@ import (
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
 )
 
-// Proposed caps (§14 "Sending limits"); the M3 test sets the real values. They
-// are per enclave and reset on a reboot, like every other limit.Limiter budget.
-const (
-	DefaultPerWorkerPerDay  = 50
-	DefaultPerLicensePerDay = 200
-)
-
 var (
-	ErrNoMailbox   = errors.New("no such mailbox")
-	ErrLapsed      = errors.New("mailbox entitlement has lapsed")
-	ErrPaused      = errors.New("this worker is paused")
-	ErrNotWorker   = errors.New("the From address is not this worker's")
-	ErrNotOwner    = errors.New("recipient is not an owner of this worker")
-	ErrNotProven   = errors.New("owner has not proved they read this address")
-	ErrRateLimited = errors.New("sending limit reached")
+	ErrNoMailbox = errors.New("no such mailbox")
+	ErrLapsed    = errors.New("mailbox entitlement has lapsed")
+	ErrPaused    = errors.New("this worker is paused")
+	ErrNotWorker = errors.New("the From address is not this worker's")
+	ErrNotOwner  = errors.New("recipient is not an owner of this worker")
+	ErrNotProven = errors.New("owner has not proved they read this address")
 )
 
 // Directory is the routing data the checks read. routing.Store implements it.
@@ -48,8 +40,6 @@ type Policy struct {
 	dir     Directory
 	domain  string // "@fountbox.com"
 	proven  ProofChecker
-	worker  *limit.Limiter
-	license *limit.Limiter
 	invites *limit.Limiter
 	now     func() time.Time
 }
@@ -58,31 +48,21 @@ type PolicyOptions struct {
 	Directory  Directory
 	MailDomain string       // e.g. "@fountbox.com"
 	Proven     ProofChecker // nil trusts the owner list alone, which only dev allows
-	PerWorker  int          // messages per worker per day; 0 is the default
-	PerLicense int          // messages per license per day; 0 is the default
 }
 
 func NewPolicy(o PolicyOptions) *Policy {
-	perWorker, perLicense := o.PerWorker, o.PerLicense
-	if perWorker <= 0 {
-		perWorker = DefaultPerWorkerPerDay
-	}
-	if perLicense <= 0 {
-		perLicense = DefaultPerLicensePerDay
-	}
 	return &Policy{
 		dir:     o.Directory,
 		domain:  strings.ToLower(o.MailDomain),
 		proven:  o.Proven,
-		worker:  limit.PerWindow(float64(perWorker), 24*time.Hour),
-		license: limit.PerWindow(float64(perLicense), 24*time.Hour),
 		invites: limit.PerWindow(InvitesPerDay, 24*time.Hour),
 		now:     time.Now,
 	}
 }
 
-// Check returns nil if mailboxID may send m. The limits are spent last, so a
-// message refused for any other reason costs nothing.
+// Check returns nil if mailboxID may send m. There's no sending cap (design §14,
+// "No send caps", 2026-12-02): every reply comes from a job the account pays
+// for, and only owners the edge has proved can receive one.
 func (p *Policy) Check(mailboxID []byte, m *Message) error {
 	mb, ok := p.dir.Snapshot(mailboxID)
 	if !ok {
@@ -113,12 +93,6 @@ func (p *Policy) Check(mailboxID []byte, m *Message) error {
 		if p.proven != nil && !p.proven(mailboxID, h) {
 			return ErrNotProven
 		}
-	}
-	if !p.license.Allow(string(mb.LicenseHash)) {
-		return ErrRateLimited
-	}
-	if !p.worker.Allow(string(mailboxID)) {
-		return ErrRateLimited
 	}
 	return nil
 }

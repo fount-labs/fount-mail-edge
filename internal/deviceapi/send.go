@@ -85,10 +85,6 @@ func writeSendResult(w http.ResponseWriter, results []send.Result, err error) {
 		w.Header().Set("Retry-After", "5")
 		writeErr(w, http.StatusServiceUnavailable, "could not record the send; nothing was sent")
 		return
-	case errors.Is(err, send.ErrRateLimited):
-		w.Header().Set("Retry-After", "3600")
-		writeErr(w, http.StatusTooManyRequests, err.Error())
-		return
 	case errors.Is(err, send.ErrNotOwner):
 		writeAPIError(w, &apiError{http.StatusForbidden, codeNotOwner, err.Error()})
 		return

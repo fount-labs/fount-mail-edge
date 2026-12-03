@@ -41,13 +41,8 @@ const (
 	ownerAddressInfo = "fount-mail-edge/v1/owner-addresses"
 	ownerProofInfo   = "fount-mail-edge/v1/owner-proof"
 
-	// DefaultNewOwnersPerDay caps new owners per license per rolling day (§14
-	// "daily caps on new owners"). **Proposed**; the M3 test sets the real value.
-	DefaultNewOwnersPerDay = 5
-
 	// MaxNotices bounds a license's queued owner mail. A full queue refuses owner
-	// changes rather than drop a security notice. While sending is off nothing
-	// drains it, and the daily cap keeps it from filling in under a month.
+	// changes rather than drop a security notice.
 	MaxNotices = 256
 
 	// ProofLocalPart is the reply address's local part, before "+<token>". It's a
@@ -59,9 +54,9 @@ const (
 
 var proofEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
-// ErrOwnerLimit means an owner change would pass the daily new-owner cap or fill
-// the notice queue (429).
-var ErrOwnerLimit = errors.New("routing: new-owner limit reached")
+// ErrOwnerLimit means an owner change would queue more than MaxNotices owner
+// notices.
+var ErrOwnerLimit = errors.New("routing: owner notice queue is full")
 
 // Owner is one owner of a license, as the edge knows them.
 type Owner struct {
@@ -115,10 +110,6 @@ func (n Notice) clone() Notice {
 	}
 	return n
 }
-
-// WithNewOwnerLimit sets the new owners a license can add per rolling day; n <= 0
-// is no cap.
-func WithNewOwnerLimit(n int) Option { return func(s *Store) { s.newOwnerLimit = n } }
 
 // WithClock sets the store's clock for owner and pause times. Tests use it.
 func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = now } }
@@ -232,7 +223,7 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 			r.OwnerHashes, r.RoutingVersion = hashes, version
 		}
 		if r == root && next != nil {
-			r.OwnersSeen, r.OwnerState, r.OwnerAdds, r.Notices = next.seen, next.state, next.adds, next.notices
+			r.OwnersSeen, r.OwnerState, r.Notices = next.seen, next.state, next.notices
 		}
 	})
 }
@@ -240,7 +231,6 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 type ownerPlan struct {
 	seen    bool
 	state   []Owner
-	adds    []int64
 	notices []Notice
 }
 
@@ -303,11 +293,6 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		}
 		p.notices = append(p.notices, n.clone())
 	}
-	for _, t := range root.OwnerAdds {
-		if now-t < int64(24*time.Hour/time.Second) {
-			p.adds = append(p.adds, t)
-		}
-	}
 
 	seen := map[string]bool{}
 	for _, h := range hashes {
@@ -325,7 +310,6 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		}
 		o := Owner{Hash: h, Sealed: sealed, AddedAt: now, Signer: slices.Clone(signed[string(h)])}
 		if !first {
-			p.adds = append(p.adds, now)
 			for _, r := range proved {
 				p.notices = append(p.notices, Notice{Kind: NoticeNewOwner, ToHash: r.Hash, To: r.Sealed, AboutHash: h, About: sealed})
 			}
@@ -338,7 +322,7 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 	if !changed {
 		return nil, nil
 	}
-	if s.newOwnerLimit > 0 && len(p.adds) > s.newOwnerLimit || len(p.notices) > MaxNotices {
+	if len(p.notices) > MaxNotices {
 		return nil, ErrOwnerLimit
 	}
 	for i := range p.notices {

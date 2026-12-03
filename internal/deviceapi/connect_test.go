@@ -217,12 +217,12 @@ func TestConnectRouteLimit(t *testing.T) {
 	if ra, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || ra <= 0 {
 		t.Fatalf("Retry-After %q", rec.Header().Get("Retry-After"))
 	}
-	// Connect mails aren't new owners: the license can still add five today.
+	// Connect mails don't limit owners: the license can still add them.
 	owners := []string{"jane@example.com"}
 	if rec := f.put(f.mb, 1, owners); rec.Code != http.StatusOK {
 		t.Fatal(rec.Code)
 	}
-	for i := range routing.DefaultNewOwnersPerDay {
+	for i := range 10 {
 		owners = append(owners, fmt.Sprintf("o%d@example.com", i))
 		if rec := f.put(f.mb, uint64(i+2), owners); rec.Code != http.StatusOK {
 			t.Fatalf("new owner %d: %d", i, rec.Code)

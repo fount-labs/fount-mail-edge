@@ -119,9 +119,8 @@ Sending launches dark. It needs four things, and `/operator/status` says which i
 | The shim | `shim.paths` | `/send` isn't listed, and `TestShimPathsMatchDeviceAPI` keeps it off until `POST /send` is in `builtM3` |
 
 `POST /connect` sends through the same path, so it's off (503) whenever `POST /send` is. Its
-caps are 3 mails per worker and owner an hour and 20 per license a day, in memory; a connect
-isn't a new owner, so `PUT /routing`'s 5 new owners a day still applies when the proof comes
-back. The Message-ID key is derived from `ADDRESS_MAC_KEY`, so it needs no new secret.
+caps are 3 mails per worker and owner an hour and 20 per license a day, in memory; `PUT /routing`
+has no daily cap on new owners (removed 2026-12-02, with the send caps). The Message-ID key is derived from `ADDRESS_MAC_KEY`, so it needs no new secret.
 
 At boot the edge asks each vault in turn for both keysets. A vault without the send keyset
 still gives it the keyset, and the edge asks the next vault for the send keyset before booting

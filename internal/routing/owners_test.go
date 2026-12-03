@@ -243,9 +243,6 @@ func TestRemovedOwnerIsTold(t *testing.T) {
 	if _, ok := find(ns, routing.NoticeOwnerRemoved, "jane@example.com"); !ok {
 		t.Fatalf("jane wasn't told she was removed: %+v", ns)
 	}
-	if m, _ := f.s.Snapshot(f.id); len(m.OwnerAdds) != 1 {
-		t.Fatalf("owner adds %v, want mallory counted as a new owner", m.OwnerAdds)
-	}
 	if f.s.OwnerProven(f.id, f.hash("mallory@example.com")) {
 		t.Fatal("an owner added after emptying the list was mailable before their proof")
 	}
@@ -254,28 +251,13 @@ func TestRemovedOwnerIsTold(t *testing.T) {
 	}
 }
 
-func TestNewOwnerDailyCap(t *testing.T) {
+func TestNoNewOwnerDailyCap(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "jane@example.com")
 	owners := []string{"jane@example.com"}
-	for i := range routing.DefaultNewOwnersPerDay {
+	for i := range 20 {
 		owners = append(owners, fmt.Sprintf("o%d@example.com", i))
 		f.set(t, f.id, uint64(i+2), owners...)
-	}
-	over := append(owners, "one-too-many@example.com")
-	if err := f.s.SetOwners(context.Background(), f.id, 99, over, nil); !errors.Is(err, routing.ErrOwnerLimit) {
-		t.Fatalf("over the cap: %v, want ErrOwnerLimit", err)
-	}
-	// Removing an owner doesn't free a slot, and re-adding one is new again.
-	if err := f.s.SetOwners(context.Background(), f.id, 99, owners[:1], nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.SetOwners(context.Background(), f.id, 100, owners[:2], nil); !errors.Is(err, routing.ErrOwnerLimit) {
-		t.Fatalf("cap reset by removing an owner: %v", err)
-	}
-	f.clk.t = f.clk.t.Add(24 * time.Hour)
-	if err := f.s.SetOwners(context.Background(), f.id, 100, owners[:2], nil); err != nil {
-		t.Fatalf("a day later: %v", err)
 	}
 }
 
