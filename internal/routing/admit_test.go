@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
 	"github.com/fount-labs/fount-mail-edge/internal/sendercheck"
@@ -135,42 +134,39 @@ func TestNonAgentsAreNotGated(t *testing.T) {
 	}
 }
 
-// A reply to a connect mail is how a would-be owner is proved, so the agent takes
-// it from them before they're an owner. It must carry this agent's ConnectID for
-// that sender, within its lifetime.
-func TestAgentAdmitsAConnectReply(t *testing.T) {
+// A reply to a connect mail gets no exemption: In-Reply-To and References carry
+// no proof, so an unsigned reply with a forged From is refused, and an owner's
+// signed reply to a paused agent is refused as paused.
+func TestAgentConnectReplyIsNotExempt(t *testing.T) {
+	ctx := context.Background()
 	f, wid := agentFixture(t)
 	issued := f.clk.t.Unix()
-	id := routing.ConnectID(issued, f.s.ConnectMAC(wid, "bob@example.net", issued), "@fountbox.com")
-	reply := func(from, inReplyTo string) []byte {
-		return check(func(v *sendercheck.Verdict) {
+	for _, from := range []string{"bob@example.net", "jane@example.com"} {
+		id := routing.ConnectID(issued, f.s.ConnectMAC(wid, from, issued), "@fountbox.com")
+		unsigned := check(func(v *sendercheck.Verdict) {
 			v.From = sendercheck.From{Address: from, Domain: domainOf(from)}
 			v.Headers.To = []string{agent}
-			v.Headers.InReplyTo = inReplyTo
+			v.Headers.InReplyTo = id
+			v.Headers.References = id
 			v.DKIM = []sendercheck.Signature{}
 		})
+		if err := f.s.AdmitSender(ctx, agent, unsigned); !errors.Is(err, store.ErrSenderRefused) {
+			t.Fatalf("unsigned connect reply from %s: got %v, want ErrSenderRefused", from, err)
+		}
 	}
-	ctx := context.Background()
-	if err := f.s.AdmitSender(ctx, agent, reply("bob@example.net", id)); err != nil {
-		t.Fatalf("connect reply: %v", err)
+	if err := f.s.SetPaused(ctx, wid, true); err != nil {
+		t.Fatal(err)
 	}
-	refs := check(func(v *sendercheck.Verdict) {
-		v.From = sendercheck.From{Address: "bob@example.net", Domain: "example.net"}
-		v.Headers.References = "<a@example.net> " + id
+	id := routing.ConnectID(issued, f.s.ConnectMAC(wid, "jane@example.com", issued), "@fountbox.com")
+	signed := check(func(v *sendercheck.Verdict) {
+		v.From = sendercheck.From{Address: "jane@example.com", Domain: "example.com"}
+		v.Headers.To = []string{agent}
+		v.Headers.InReplyTo = id
+		v.DKIM[0].Domain = "example.com"
+		v.DKIM[0].Aligned = true
 	})
-	if err := f.s.AdmitSender(ctx, agent, refs); err != nil {
-		t.Fatalf("connect reply in References: %v", err)
-	}
-	if err := f.s.AdmitSender(ctx, agent, reply("mallory@example.org", id)); !errors.Is(err, store.ErrSenderRefused) {
-		t.Fatalf("someone else with bob's ID: %v", err)
-	}
-	other := routing.ConnectID(issued, f.s.ConnectMAC(f.id, "bob@example.net", issued), "@fountbox.com")
-	if err := f.s.AdmitSender(ctx, agent, reply("bob@example.net", other)); !errors.Is(err, store.ErrSenderRefused) {
-		t.Fatalf("another mailbox's ID: %v", err)
-	}
-	f.clk.t = f.clk.t.Add(routing.ConnectLifetime + time.Minute)
-	if err := f.s.AdmitSender(ctx, agent, reply("bob@example.net", id)); !errors.Is(err, store.ErrSenderRefused) {
-		t.Fatalf("an expired ID: %v", err)
+	if err := f.s.AdmitSender(ctx, agent, signed); !errors.Is(err, store.ErrAgentPaused) {
+		t.Fatalf("owner's connect reply to a paused agent: got %v, want ErrAgentPaused", err)
 	}
 }
 

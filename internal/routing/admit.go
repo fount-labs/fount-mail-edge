@@ -5,8 +5,6 @@ import (
 	"crypto/hmac"
 	"encoding/hex"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/fount-labs/fount-mail-edge/internal/sendercheck"
 	"github.com/fount-labs/fount-mail-edge/internal/store"
@@ -31,10 +29,6 @@ import (
 //
 //   - A handle's own record, the base address (Root empty). It isn't an agent:
 //     it holds the mailbox key, passkey and renewal, and keeps today's behaviour.
-//   - A reply to a connect mail (connect.go) for this agent, whose In-Reply-To or
-//     References carries a ConnectID minted for its From within ConnectLifetime.
-//     The connect mail goes to someone not yet an owner, and their reply is how
-//     the device proves them. Only they and the agent know the MAC.
 //   - "fount+<token>" owner-proof replies never get here: ProofIntake takes them
 //     before the store.
 //   - A recipient no record claims: the store refuses it as no such user.
@@ -72,9 +66,6 @@ func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte)
 		return store.ErrSenderRefused
 	}
 	owner := s.keyedHash(v.From.Address)
-	if s.connectReply(m.MailboxID, owner, v.Headers, addressDomain(base)) {
-		return nil
-	}
 	if !slices.ContainsFunc(m.OwnerHashes, func(h []byte) bool { return hmac.Equal(h, owner) }) {
 		return store.ErrSenderRefused
 	}
@@ -94,20 +85,4 @@ func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte)
 		return store.ErrSenderUnchecked
 	}
 	return store.ErrSenderRefused
-}
-
-// connectReply reports whether h answers a connect mail this agent sent to
-// ownerHash that is still within ConnectLifetime. Caller holds s.mu.
-func (s *Store) connectReply(mailboxID, ownerHash []byte, h sendercheck.Headers, domain string) bool {
-	now := s.now().Unix()
-	for _, id := range strings.Fields(h.InReplyTo + " " + h.References) {
-		issuedAt, mac, ok := ParseConnectID(id, domain)
-		if !ok || !hmac.Equal(s.connectMAC(mailboxID, ownerHash, issuedAt), mac) {
-			continue
-		}
-		if issuedAt <= now+int64(connectSkew/time.Second) && now <= issuedAt+int64(ConnectLifetime/time.Second) {
-			return true
-		}
-	}
-	return false
 }

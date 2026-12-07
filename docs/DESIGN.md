@@ -97,8 +97,8 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   `*.gappssmtp.com`) fails the proof and uses a personal address instead (fount
   `owner-signer-confirmation.md`). A check that couldn't run, or a DNS failure on one of the owner's
   signatures, gets `451` so the sender retries. Exempt: the handle's own address (the base,
-  not an agent), `fount+<token>` proof replies, and a reply to a connect mail that carries
-  that agent's Connect ID for its From.
+  not an agent) and `fount+<token>` proof replies. A reply to a connect mail gets no
+  exemption: its In-Reply-To proves nothing about who sent it.
 - **A paused agent refuses its owners' mail** with `550 5.7.1 This agent is paused.`, after
   the owner check, so a stranger still gets the owners 550 and can't tell it's paused. Paused
   is the record's flag that `POST /pause` and `POST /coordinator/pause` set. A lapsed agent
