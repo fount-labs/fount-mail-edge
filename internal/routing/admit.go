@@ -1,0 +1,102 @@
+package routing
+
+import (
+	"context"
+	"crypto/hmac"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/fount-labs/fount-mail-edge/internal/sendercheck"
+	"github.com/fount-labs/fount-mail-edge/internal/store"
+)
+
+// An email agent takes mail only from its owners (Fount email-only-agents plan,
+// E1). Its owners are its record's OwnerHashes, the list PUT /routing writes; a
+// message is theirs when its From is one of them and it carries the same proof
+// that proves an owner (signers.go): a signature from the owner's signer that is
+// strong, Covers, and signs the agent's address in To or Cc with a Date in the
+// window. Anything else is refused during delivery, so a stranger's own server
+// tells them and nothing is stored.
+//
+// Exempt, because the edge or the account relies on them:
+//
+//   - A handle's own record, the base address (Root empty). It isn't an agent:
+//     it holds the mailbox key, passkey and renewal, and keeps today's behaviour.
+//   - A reply to a connect mail (connect.go) for this agent, whose In-Reply-To or
+//     References carries a ConnectID minted for its From within ConnectLifetime.
+//     The connect mail goes to someone not yet an owner, and their reply is how
+//     the device proves them. Only they and the agent know the MAC.
+//   - "fount+<token>" owner-proof replies never get here: ProofIntake takes them
+//     before the store.
+//   - A recipient no record claims: the store refuses it as no such user.
+
+// AdmitSender is the store's SenderGate (store.WithSenderGate): nil to store the
+// message, store.ErrSenderRefused when recipient is an agent and the message isn't
+// from a proved owner, and store.ErrSenderUnchecked when the check couldn't run or
+// DNS failed for one of the owner's signatures, so the sender retries.
+func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte) error {
+	if _, ok := proofTag(recipient); ok {
+		return nil
+	}
+	recipient = normalize(recipient)
+	base, _, ok := untagged(recipient)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.refresh(ctx); err != nil {
+		return store.ErrSenderUnchecked
+	}
+	m, ok := s.data.Mailboxes[hex.EncodeToString(s.MailboxID(base))]
+	if !ok || len(m.Root) == 0 {
+		return nil
+	}
+	v, ok := sendercheck.Parse(check)
+	switch {
+	case !ok && sendercheck.Unreadable(check):
+		return store.ErrSenderRefused
+	case !ok:
+		return store.ErrSenderUnchecked
+	case v.From.Error != "" || v.From.Address == "":
+		return store.ErrSenderRefused
+	}
+	owner := s.keyedHash(v.From.Address)
+	if s.connectReply(m.MailboxID, owner, v.Headers, addressDomain(base)) {
+		return nil
+	}
+	if !slices.ContainsFunc(m.OwnerHashes, func(h []byte) bool { return hmac.Equal(h, owner) }) {
+		return store.ErrSenderRefused
+	}
+	var signer []byte
+	root := s.rootOf(m)
+	if i := slices.IndexFunc(root.OwnerState, func(o Owner) bool { return hmac.Equal(o.Hash, owner) }); i >= 0 {
+		signer = root.OwnerState[i].Signer
+	}
+	if s.signedByOwner(v, signer, recipient) {
+		return nil
+	}
+	is := s.ownerSigner(v, signer)
+	if slices.ContainsFunc(v.DKIM, func(sig sendercheck.Signature) bool { return is(sig.Domain) && sig.Temporary() }) {
+		return store.ErrSenderUnchecked
+	}
+	return store.ErrSenderRefused
+}
+
+// connectReply reports whether h answers a connect mail this agent sent to
+// ownerHash that is still within ConnectLifetime. Caller holds s.mu.
+func (s *Store) connectReply(mailboxID, ownerHash []byte, h sendercheck.Headers, domain string) bool {
+	now := s.now().Unix()
+	for _, id := range strings.Fields(h.InReplyTo + " " + h.References) {
+		issuedAt, mac, ok := ParseConnectID(id, domain)
+		if !ok || !hmac.Equal(s.connectMAC(mailboxID, ownerHash, issuedAt), mac) {
+			continue
+		}
+		if issuedAt <= now+int64(connectSkew/time.Second) && now <= issuedAt+int64(ConnectLifetime/time.Second) {
+			return true
+		}
+	}
+	return false
+}

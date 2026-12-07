@@ -1005,3 +1005,67 @@ func TestCommandsPipelinedBehindSTARTTLSAreDiscarded(t *testing.T) {
 	c.send("RCPT TO:<worker@fountbox.com>")
 	c.expect("503")
 }
+
+// gatedStore stands in for the real store's sender gate (routing.AdmitSender): it
+// stores mail from owners whose message is signed, refuses the rest, and answers
+// the check failing for a message marked so.
+type gatedStore struct {
+	captureStore
+	owners map[string]bool
+}
+
+func (g *gatedStore) Put(ctx context.Context, env store.Envelope, raw []byte) (string, error) {
+	switch {
+	case bytes.Contains(raw, []byte("X-Test: check-fails")):
+		return "", fmt.Errorf("%w: DNS", store.ErrSenderUnchecked)
+	case !bytes.Contains(raw, []byte("DKIM-Signature:")):
+		return "", store.ErrSenderRefused
+	}
+	from := ""
+	for line := range strings.SplitSeq(string(raw), "\r\n") {
+		if v, ok := strings.CutPrefix(line, "From: "); ok {
+			from = strings.Trim(v, "<>")
+		}
+	}
+	if !g.owners[from] {
+		return "", store.ErrSenderRefused
+	}
+	return g.captureStore.Put(ctx, env, raw)
+}
+
+// An email agent takes mail only from its owners, proved by signature. A refusal
+// is a 550 that names no address, and a check that couldn't run is a 451; neither
+// stores anything.
+func TestAgentTakesMailOnlyFromItsOwners(t *testing.T) {
+	const agent = "ap.smith@fountbox.com"
+	for _, tc := range []struct {
+		name, msg, want string
+	}{
+		{"an owner, signed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nSubject: hi\r\n\r\nbody", "250"},
+		{"a stranger, signed", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners."},
+		{"an owner's From, unsigned", "From: jane@example.com\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners."},
+		{"the check failed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nX-Test: check-fails\r\n\r\nbody", "451"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &gatedStore{owners: map[string]bool{"jane@example.com": true}}
+			addr := newTestServer(t, st, mapRecipients{agent: RecipientAccepting}, 4096)
+			c := dial(t, addr)
+			c.startTLS()
+			c.send("EHLO client.example")
+			c.expect("250")
+			got := c.deliver("bounce@example.com", agent, tc.msg)
+			if !strings.HasPrefix(got, tc.want) {
+				t.Fatalf("reply = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, "@") {
+				t.Fatalf("the reply names an address: %q", got)
+			}
+			if stored := st.count(); (tc.want == "250") != (stored == 1) {
+				t.Fatalf("%d stored for a %q", stored, got)
+			}
+			// The session goes on: the sender can try another message.
+			c.send("NOOP")
+			c.expect("250")
+		})
+	}
+}

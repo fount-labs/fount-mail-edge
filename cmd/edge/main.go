@@ -476,6 +476,7 @@ func storage(ctx context.Context, cfg *config.Config, k *keys.Keys, ops *operato
 	}
 	log.Printf("edge: storage=s3 endpoint=%s boot-id=%x", cfg.S3EndpointURL(), bootID)
 	st := store.New(rt, blobs, k.Sign, bootID, store.WithLogBlobs(logBlobs), store.WithSenderCheck(check),
+		store.WithSenderGate(rt.AdmitSender),  // an email agent takes mail only from its owners (routing/admit.go)
 		store.WithStoredHook(proveSender(rt))) // an owner's signed mail proves them (routing/signers.go)
 	if bs, ok := st.(store.BootStore); ok {
 		if err := publishBoot(context.Background(), bs, bootRetries); err != nil {

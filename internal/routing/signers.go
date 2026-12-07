@@ -124,12 +124,7 @@ func (s *Store) ProveBySender(ctx context.Context, recipient string, check []byt
 	if o.ProvedAt > 0 {
 		return false, nil
 	}
-	signer := func(d string) bool {
-		return d == v.From.Domain || o.Signer != nil && hmac.Equal(o.Signer, s.signerHash(d))
-	}
-	if !slices.ContainsFunc(v.DKIM, func(sig sendercheck.Signature) bool {
-		return signer(sig.Domain) && v.SignedBy(sig.Domain, recipient)
-	}) {
+	if !s.signedByOwner(v, o.Signer, recipient) {
 		return false, nil
 	}
 	now := s.now().Unix()
@@ -139,4 +134,22 @@ func (s *Store) ProveBySender(ctx context.Context, recipient string, check []byt
 		r.OwnerState = state
 	})
 	return err == nil, err
+}
+
+// ownerSigner reports whether a DKIM d= domain is the From owner's signer: their
+// address's own domain, or the one recorded for them (signer, a keyed hash, or nil).
+func (s *Store) ownerSigner(v *sendercheck.Verdict, signer []byte) func(domain string) bool {
+	return func(d string) bool {
+		return d == v.From.Domain || signer != nil && hmac.Equal(signer, s.signerHash(d))
+	}
+}
+
+// signedByOwner reports whether v carries the From owner's proof for recipient: a
+// signature from their signer that is strong, Covers, and signs recipient in To or
+// Cc with a Date in the window (sendercheck.SignedBy).
+func (s *Store) signedByOwner(v *sendercheck.Verdict, signer []byte, recipient string) bool {
+	is := s.ownerSigner(v, signer)
+	return slices.ContainsFunc(v.DKIM, func(sig sendercheck.Signature) bool {
+		return is(sig.Domain) && v.SignedBy(sig.Domain, recipient)
+	})
 }

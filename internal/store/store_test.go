@@ -1138,3 +1138,51 @@ func TestStoredHookRunsAfterTheWrite(t *testing.T) {
 		t.Fatalf("the hook ran for a message that wasn't stored: %+v", calls)
 	}
 }
+
+// A refused or unchecked sender stores nothing and spends no sequence, and the
+// gate sees the check the message would have been sealed with.
+func TestSenderGateRefusesBeforeAnythingIsWritten(t *testing.T) {
+	macKey := make([]byte, 32)
+	rand.Read(macKey)
+	sign, _ := newSignKey(t)
+	const c = `{"v":1,"checked_by":"edge"}`
+	checker := WithSenderCheck(func(context.Context, []byte, string, time.Time) []byte { return []byte(c) })
+	for _, tc := range []struct {
+		name string
+		gate error
+		want error
+	}{
+		{"refused", ErrSenderRefused, ErrSenderRefused},
+		{"unchecked", ErrSenderUnchecked, ErrSenderUnchecked},
+		{"another error is unchecked", errors.New("routing: reload failed"), ErrSenderUnchecked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newMemDir(macKey)
+			dir.add(t, "ap.smith@fountbox.com")
+			blobs := newMemBlobs()
+			var saw string
+			gate := WithSenderGate(func(_ context.Context, recipient string, check []byte) error {
+				saw = recipient + " " + string(check)
+				return tc.gate
+			})
+			s := New(dir, blobs, sign, make([]byte, lenBootID), checker, gate)
+			_, err := s.Put(context.Background(), Envelope{Recipient: "ap.smith@fountbox.com", Sender: "x@y.com"}, []byte("b"))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if saw != "ap.smith@fountbox.com "+c {
+				t.Fatalf("gate saw %q", saw)
+			}
+			if len(blobs.objs) != 0 || len(dir.seq) != 0 {
+				t.Fatalf("a refused message left %d objects and sequences %v", len(blobs.objs), dir.seq)
+			}
+		})
+	}
+	dir := newMemDir(macKey)
+	dir.add(t, "ap.smith@fountbox.com")
+	blobs := newMemBlobs()
+	s := New(dir, blobs, sign, make([]byte, lenBootID), checker, WithSenderGate(func(context.Context, string, []byte) error { return nil }))
+	if _, err := s.Put(context.Background(), Envelope{Recipient: "ap.smith@fountbox.com", Sender: "x@y.com"}, []byte("b")); err != nil || len(blobs.objs) != 1 {
+		t.Fatalf("an admitted message: %v, %d objects", err, len(blobs.objs))
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,14 @@ func TestMailCrossesTheLink(t *testing.T) {
 	st.err = store.ErrConflict
 	if _, err := c.Put(ctx, env, raw); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("conflict came back as %v", err)
+	}
+	// The sender gate's verdicts cross the link as themselves, so front answers
+	// 550 and 451 the way a one-container edge does.
+	for _, want := range []error{store.ErrSenderRefused, store.ErrSenderUnchecked} {
+		st.err = fmt.Errorf("gate: %w", want)
+		if _, err := c.Put(ctx, env, raw); !errors.Is(err, want) {
+			t.Errorf("%v came back as %v", want, err)
+		}
 	}
 	st.err = errors.New("s3 down")
 	if _, err := c.Put(ctx, env, raw); err == nil {

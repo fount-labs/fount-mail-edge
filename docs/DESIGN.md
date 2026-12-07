@@ -83,8 +83,18 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
 - The check runs in a child process with no keys, as `nobody` and with no network where the
   container allows it. Every DNS answer comes from the parent. DKIM keys are fetched over
   mail-send's DoH (the send link), which answers only DKIM key names. Until sending is on there
-  is no DNS, so each signature is a `temperror` and the mail waits for the user. A check that
-  can't run is stored as one that says so. Mail is never refused because of it.
+  is no DNS, so each signature is a `temperror`. A check that can't run is stored as one that
+  says so.
+- **An email agent takes mail only from its owners** (fount `email-only-agents.md` E1). A
+  worker address (a record with a handle above it) admits a message only when its From is one
+  of that worker's owners and the check carries the owner proof below (`signers.go`), so the
+  agent's address is in the To or Cc that owner's signer signed. Anything else gets
+  `550 5.7.1 This address only takes mail from its owners.`, which names no address, and
+  nothing is stored or sequenced (`internal/routing/admit.go`, run by the store before it
+  spends a sequence). A check that couldn't run, or a DNS failure on one of the owner's
+  signatures, gets `451` so the sender retries. Exempt: the handle's own address (the base,
+  not an agent), `fount+<token>` proof replies, and a reply to a connect mail that carries
+  that agent's Connect ID for its From.
 - Unfetched mail expires after 30 days, with a signed expiry record. A message the sweep can't
   verify stays until a 45-day bucket rule deletes it with no record.
 - S3 traffic goes through a forwarder container with open egress, because Tinfoil's allowlist
