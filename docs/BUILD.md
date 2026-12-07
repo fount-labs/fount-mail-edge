@@ -56,9 +56,11 @@ The running edge adds it at once.
 1. **Build** with the *Build Image* workflow, run from `main` with the version. It runs
    `scripts/build-image.sh`, pushes that exact image to GHCR with `crane`, and fails if
    the pushed digest differs from the build's.
-2. **Pin the digest** it reports into both containers in `tinfoil-config.yml` (the
+2. **Pin the digest** it reports into every container in `tinfoil-config.yml` (the
    forwarder runs the same image as the edge), and merge that to `main` by PR (the `main`
-   ruleset blocks direct pushes).
+   ruleset blocks direct pushes). In the split edge, front and core must run the same
+   release: an older front reads core's 403, 423 and 424 (refused sender, paused agent,
+   unchecked sender) as a generic 452, so refusals retry instead of bouncing.
 3. **Tag**: `git tag vX.Y.Z && git push origin vX.Y.Z`. Only org admins can create `v*`
    tags, and nothing in the workflows can. The push runs *Tinfoil Release*, which checks
    the tag is on `main` and the config has no placeholders, then measures, attests,
