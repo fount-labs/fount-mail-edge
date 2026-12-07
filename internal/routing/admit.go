@@ -67,6 +67,15 @@ func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte)
 	// refused here for good. Reload before a permanent refusal, at most once per
 	// refusalRecheck, counting failed attempts, so an S3 outage doesn't make every
 	// refusal a GET under s.mu. A failed reload answers from the copy in hand.
+	//
+	// A copy under refusalRecheck old answers from memory, so a write on another
+	// instance in that last second can still be refused here for good: a new
+	// owner, or a resume, within a second of it. That's accepted. Answering 451
+	// instead doesn't work: every message stored here refreshes loadedAt (its
+	// write proves the copy current), so on a busy edge the copy is nearly always
+	// young and strangers' signed mail would retry for days instead of bouncing.
+	// And the gap closes by itself: this instance's next write conflicts with the
+	// other's and reloads.
 	now := s.now()
 	if now.Sub(s.loadedAt) < refusalRecheck || now.Sub(s.reloadTriedAt) < refusalRecheck {
 		return err
