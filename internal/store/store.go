@@ -45,6 +45,19 @@ var ErrConflict = errors.New("store: object changed")
 // into a 452, so the sender retries until the owner fetches and frees space.
 var ErrMailboxFull = errors.New("store: mailbox full")
 
+// ErrSenderRefused means the recipient takes mail only from its owners, and the
+// message's From isn't one, proved by signature (a SenderGate's verdict). SMTP
+// answers 550 and nothing is stored.
+var ErrSenderRefused = errors.New("store: sender is not an owner of the recipient")
+
+// ErrSenderUnchecked means the sender check couldn't decide, as when it timed out
+// or DNS failed. SMTP answers 451 so the sender retries.
+var ErrSenderUnchecked = errors.New("store: sender could not be checked")
+
+// ErrAgentPaused means the message is from one of the recipient's owners but the
+// agent is paused, so it would run nothing. SMTP answers 550 and nothing is stored.
+var ErrAgentPaused = errors.New("store: recipient agent is paused")
+
 // DefaultMaxMailboxBytes is the per-mailbox storage cap when New is given no
 // WithMaxMailboxBytes option: about 2 GB of unfetched mail (§6).
 const DefaultMaxMailboxBytes int64 = 2 << 30
@@ -79,6 +92,14 @@ type Directory interface {
 	Resolve(ctx context.Context, recipient string) (Address, error)
 	// NextSequence returns and persists the next per-mailbox counter (§9).
 	NextSequence(ctx context.Context, mailboxID []byte) (uint64, error)
+}
+
+// AdmittingDirectory is a Directory that can decide the sender gate again in the
+// same step that spends the sequence (routing.Store). With a SenderGate, the
+// store uses it, so nothing that changes the owners between the gate and the
+// sequence lets a refused message through. Its gate errors are the gate's.
+type AdmittingDirectory interface {
+	AdmitSequence(ctx context.Context, mailboxID []byte, recipient string, check []byte) (uint64, error)
 }
 
 // Object is one entry in a Blobs listing: an object's full key, its size in
@@ -205,6 +226,7 @@ type realStore struct {
 	retention  time.Duration // unfetched-mail hold; <=0 disables the sweep
 	check      SenderCheck   // nil stores a check that says there was none
 	stored     StoredHook    // nil: nothing runs after a store
+	gate       SenderGate    // nil admits every sender
 }
 
 // Option tunes a realStore built by New.
@@ -224,6 +246,16 @@ type SenderCheck func(ctx context.Context, raw []byte, recipient string, receive
 
 // WithSenderCheck checks each message's sender before it's sealed (§9).
 func WithSenderCheck(c SenderCheck) Option { return func(s *realStore) { s.check = c } }
+
+// SenderGate decides from a message's sender check whether its recipient takes
+// it. It returns nil to store it, ErrSenderRefused to refuse it for good, or
+// ErrSenderUnchecked (or any other error) to ask the sender to retry. Routing
+// implements it (routing.Store.AdmitSender).
+type SenderGate func(ctx context.Context, recipient string, check []byte) error
+
+// WithSenderGate refuses mail g refuses, after the sender check and before a
+// sequence is spent, so a refused message leaves nothing behind.
+func WithSenderGate(g SenderGate) Option { return func(s *realStore) { s.gate = g } }
 
 // StoredHook runs once a message is durably stored, with the address it was
 // delivered to and its sealed sender check. It can't fail the store: the message
@@ -265,6 +297,14 @@ func (s *realStore) Put(ctx context.Context, env Envelope, raw []byte) (string, 
 	// is measured from receivedAt, which the object then carries.
 	receivedAt := s.now().UTC().Truncate(time.Millisecond) // what the object holds
 	check := s.senderCheck(ctx, env, raw, receivedAt)
+	if s.gate != nil {
+		if err := s.gate(ctx, env.Recipient, check); err != nil {
+			if !errors.Is(err, ErrSenderRefused) && !errors.Is(err, ErrSenderUnchecked) && !errors.Is(err, ErrAgentPaused) {
+				err = fmt.Errorf("%w: %w", ErrSenderUnchecked, err)
+			}
+			return "", err
+		}
+	}
 
 	// Enforce the per-mailbox storage cap (§6) before allocating a sequence
 	// number: a message rejected for a full mailbox must leave no gap in the
@@ -291,7 +331,15 @@ func (s *realStore) Put(ctx context.Context, env Envelope, raw []byte) (string, 
 	// record. A crash can still leave a gap, and that's what the broker's check is for.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeBudget)
 	defer cancel()
-	seq, err := s.dir.NextSequence(ctx, addr.MailboxID)
+	var seq uint64
+	if ad, ok := s.dir.(AdmittingDirectory); ok && s.gate != nil {
+		seq, err = ad.AdmitSequence(ctx, addr.MailboxID, env.Recipient, check)
+		if errors.Is(err, ErrSenderRefused) || errors.Is(err, ErrSenderUnchecked) || errors.Is(err, ErrAgentPaused) {
+			return "", err
+		}
+	} else {
+		seq, err = s.dir.NextSequence(ctx, addr.MailboxID)
+	}
 	if err != nil {
 		return "", fmt.Errorf("sequence: %w", err)
 	}
@@ -320,8 +368,8 @@ func (s *realStore) Put(ctx context.Context, env Envelope, raw []byte) (string, 
 }
 
 // senderCheck is the check sealed with a message: the checker's, or one that says
-// it couldn't run. Mail is never refused because the check failed; it's held for
-// the user instead.
+// it couldn't run. A failed check refuses nothing by itself; a SenderGate decides
+// what it means for the recipient.
 func (s *realStore) senderCheck(ctx context.Context, env Envelope, raw []byte, receivedAt time.Time) []byte {
 	if s.check == nil {
 		return sendercheck.Failed("the edge has no sender checker")

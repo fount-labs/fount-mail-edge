@@ -4,7 +4,9 @@
 // runs ACME. Front is always the client, so core never dials front.
 //
 //	POST /link/rcpt  RCPT's verdict for one address
-//	POST /link/put   one message for one recipient, envelope in a header
+//	POST /link/put   one message for one recipient, envelope in a header; 403 is
+//	                 a sender the recipient refuses, 424 one that couldn't be checked,
+//	                 423 an owner's mail to a paused agent
 //	POST /link/csr   front's CSR for the mail hostnames, signed by mail-tls
 //	GET  /link/cert  the chain core holds for that key; ?have= is front's leaf hash
 //
@@ -194,6 +196,12 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		http.Error(w, "conflict", http.StatusConflict)
+	case errors.Is(err, store.ErrSenderRefused):
+		http.Error(w, "sender refused", http.StatusForbidden)
+	case errors.Is(err, store.ErrSenderUnchecked):
+		http.Error(w, "sender unchecked", http.StatusFailedDependency)
+	case errors.Is(err, store.ErrAgentPaused):
+		http.Error(w, "agent paused", http.StatusLocked)
 	case err != nil:
 		http.Error(w, "store failed", http.StatusBadGateway)
 	default:
@@ -323,8 +331,15 @@ func (c *Client) Put(ctx context.Context, env store.Envelope, raw []byte) (strin
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict {
+	switch resp.StatusCode {
+	case http.StatusConflict:
 		return "", store.ErrConflict
+	case http.StatusForbidden:
+		return "", store.ErrSenderRefused
+	case http.StatusFailedDependency:
+		return "", store.ErrSenderUnchecked
+	case http.StatusLocked:
+		return "", store.ErrAgentPaused
 	}
 	if err := statusErr(resp); err != nil {
 		return "", err

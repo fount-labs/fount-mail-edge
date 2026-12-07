@@ -163,17 +163,20 @@ type Store struct {
 	aead   cipher.AEAD
 	backup *backup
 
-	ownerAEAD  cipher.AEAD // seals owner addresses (§4 "encrypted owner addresses")
-	proofKey   []byte      // keys owner-proof tokens
-	connectKey []byte      // keys connect-mail Message-IDs (connect.go)
-	signerKey  []byte      // keys owners' recorded DKIM signers (signers.go)
-	lapseHold  time.Duration
-	now        func() time.Time
+	ownerAEAD cipher.AEAD // seals owner addresses (§4 "encrypted owner addresses")
+	proofKey  []byte      // keys owner-proof tokens
+	signerKey []byte      // keys owners' recorded DKIM signers (signers.go)
+	lapseHold time.Duration
+	now       func() time.Time
 
 	mu    sync.Mutex
 	data  *Data
 	etag  string
 	stale bool // the object changed under us; reload before the next write
+	// loadedAt is when data was last known current: its last load or write.
+	loadedAt time.Time
+	// reloadTriedAt is when a refusal last tried to reload (admit.go).
+	reloadTriedAt time.Time
 }
 
 // Option tunes a Store built by New.
@@ -245,16 +248,12 @@ func New(ctx context.Context, blobs Blobs, routingDataKey, addressMACKey []byte,
 	if err != nil {
 		return nil, err
 	}
-	connectKey, err := deriveKey(addressMACKey, ownerConnectInfo)
-	if err != nil {
-		return nil, err
-	}
 	signerKey, err := deriveKey(addressMACKey, ownerSignerInfo)
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{blobs: blobs, macKey: addressMACKey, aead: aead, ownerAEAD: ownerAEAD, proofKey: proofKey,
-		connectKey: connectKey, signerKey: signerKey, lapseHold: DefaultLapseHold, now: time.Now}
+		signerKey: signerKey, lapseHold: DefaultLapseHold, now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -317,7 +316,7 @@ func (s *Store) load(ctx context.Context) error {
 	if data.Mailboxes == nil {
 		data.Mailboxes = map[string]*Mailbox{}
 	}
-	s.data, s.etag = data, etag
+	s.data, s.etag, s.loadedAt = data, etag, s.clock()
 	return nil
 }
 
@@ -385,7 +384,7 @@ func (s *Store) persist(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	s.etag = etag
+	s.etag, s.loadedAt = etag, s.clock()
 	s.backup.write(ctx, out)
 	return nil
 }
@@ -534,6 +533,11 @@ func (s *Store) NextSequence(ctx context.Context, mailboxID []byte) (uint64, err
 	if err := s.refresh(ctx); err != nil {
 		return 0, err
 	}
+	return s.nextSequence(ctx, mailboxID)
+}
+
+// nextSequence spends mailboxID's next sequence. Caller holds s.mu.
+func (s *Store) nextSequence(ctx context.Context, mailboxID []byte) (uint64, error) {
 	key := hex.EncodeToString(mailboxID)
 	m, ok := s.data.Mailboxes[key]
 	if !ok {
@@ -960,4 +964,13 @@ func (s *Store) RenewEntitlement(ctx context.Context, mailboxID, licenseHash []b
 		return ErrLicenseMismatch
 	}
 	return s.update(ctx, s.family(m), func(f *Mailbox) { f.EntitlementExp = exp })
+}
+
+// clock is s.now, or the wall clock for a Store built only to write once
+// (Initialize, Restore).
+func (s *Store) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
 }

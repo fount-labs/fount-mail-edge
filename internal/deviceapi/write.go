@@ -123,26 +123,17 @@ func (a *API) createAddress() http.Handler {
 }
 
 type routingRequest struct {
-	Version uint64         `json:"version"`          // device-held routing version (§4), must be >= 1
-	Owners  []string       `json:"owners"`           // owner addresses; the edge stores only their keyed hashes
-	Proofs  []connectProof `json:"proofs,omitempty"` // connect replies the device saw (POST /connect)
+	Version uint64   `json:"version"` // device-held routing version (§4), must be >= 1
+	Owners  []string `json:"owners"`  // owner addresses; the edge stores only their keyed hashes
 	// Signers maps an owner address to the DKIM domain their mail is signed by,
 	// when it isn't their address's own. Their own domain clears a recorded
 	// signer; an owner with no entry keeps it.
 	Signers map[string]string `json:"signers,omitempty"`
 }
 
-type connectProof struct {
-	Owner     string `json:"owner"`
-	MessageID string `json:"messageId"` // the connect mail's Message-ID, with or without <>
-}
-
 // errSigners is the routing write's answer to a signer for an address that
 // isn't one of its owners, or a domain that isn't a lowercase domain.
 const errSigners = "signers must map owner addresses to lowercase domains"
-
-// errConnectProof is PUT /routing's answer to any proof that doesn't hold.
-const errConnectProof = "connect proof invalid or expired"
 
 // putRouting handles PUT /routing: the owner-change key (guard verified) writes
 // the versioned owner list. The edge keeps each owner as a keyed hash, plus a
@@ -192,26 +183,10 @@ func (a *API) writeOwners(w http.ResponseWriter, r *http.Request, mailboxID []by
 			return
 		}
 	}
-	if len(req.Proofs) > maxOwners {
-		writeErr(w, http.StatusUnprocessableEntity, errConnectProof)
-		return
-	}
-	proofs := make([]routing.ConnectProof, 0, len(req.Proofs))
-	for _, p := range req.Proofs {
-		issued, mac, ok := routing.ParseConnectID(p.MessageID, a.mailDomain)
-		if !ok || a.mailDomain == "" {
-			writeErr(w, http.StatusUnprocessableEntity, errConnectProof)
-			return
-		}
-		proofs = append(proofs, routing.ConnectProof{Owner: p.Owner, IssuedAt: issued, MAC: mac})
-	}
-	err := a.mutator.SetOwners(r.Context(), mailboxID, req.Version, req.Owners, req.Signers, proofs...)
+	err := a.mutator.SetOwners(r.Context(), mailboxID, req.Version, req.Owners, req.Signers)
 	switch {
 	case errors.Is(err, routing.ErrSigner):
 		writeErr(w, http.StatusBadRequest, errSigners)
-		return
-	case errors.Is(err, routing.ErrConnectProof):
-		writeErr(w, http.StatusUnprocessableEntity, errConnectProof)
 		return
 	case errors.Is(err, routing.ErrStaleVersion):
 		writeErr(w, http.StatusConflict, "routing version did not advance")

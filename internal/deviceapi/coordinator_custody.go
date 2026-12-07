@@ -76,7 +76,7 @@ type coordinatorRoutingRequest struct {
 
 // postCoordinatorRouting handles POST /coordinator/routing: the current
 // coordinator writes an enrolled worker's owner list, with the same version
-// rule, limits and connect proofs as PUT /routing, which refuses an enrolled
+// rule and limits as PUT /routing, which refuses an enrolled
 // mailbox.
 func (a *API) postCoordinatorRouting() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

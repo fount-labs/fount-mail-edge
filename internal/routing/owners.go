@@ -27,11 +27,9 @@ import (
 // Every proved owner hears about a new one, because the closed app does pairing
 // and a bad build could pair an attacker.
 //
-// Two older proofs still work this release. A connect reply (connect.go): the
-// edge mailed the owner from the worker, and the device hands back that mail's
-// Message-ID once they reply. And a reply to a "Reply to turn on email updates"
-// mail, whose reply address carries an edge token: new owners no longer get
-// one, but a token already mailed still proves its owner.
+// One older proof still works this release: a reply to a "Reply to turn on email
+// updates" mail, whose reply address carries an edge token. New owners no longer
+// get one, but a token already mailed still proves its owner.
 //
 // The state is the license's, so it lives on the handle's record: a new worker
 // copies the first worker's owners, and copying one isn't a new owner. Each
@@ -169,12 +167,7 @@ func (s *Store) rootOf(m *Mailbox) *Mailbox {
 // the coordinator recorded doesn't wipe it. A signer for an address not in owners, or one that isn't a lowercase
 // domain, is ErrSigner and nothing changes. A changed signer is written even at
 // the stored version.
-//
-// proofs are connect replies (connect.go) the device saw. Each must verify for
-// this worker, be within ConnectLifetime, and name an owner in owners, or the
-// whole write is ErrConnectProof and nothing changes. An owner a proof covers is
-// proved now, so a new one gets no proof mail. Every other rule stands.
-func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, signers map[string]string, proofs ...ConnectProof) error {
+func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, signers map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refresh(ctx); err != nil {
@@ -195,10 +188,6 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 	if err != nil {
 		return err
 	}
-	connected, err := s.checkConnect(mailboxID, hashes, proofs)
-	if err != nil {
-		return err
-	}
 	if version < m.RoutingVersion {
 		return ErrStaleVersion
 	}
@@ -207,7 +196,7 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 		return ErrStaleVersion
 	}
 	root := s.rootOf(m)
-	next, err := s.planOwners(root, m, hashes, addrs, signed, connected)
+	next, err := s.planOwners(root, m, hashes, addrs, signed)
 	if err != nil {
 		return err
 	}
@@ -236,10 +225,9 @@ type ownerPlan struct {
 
 // planOwners works out the license's owner state once m's owners are hashes.
 // signed maps each of hashes with an entry in signers to its signer hash, nil
-// for their own domain; connected are the
-// owners a connect proof just proved. It returns nil when nothing would change.
+// for their own domain. It returns nil when nothing would change.
 // Caller holds s.mu.
-func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]string, signed map[string][]byte, connected map[string]bool) (*ownerPlan, error) {
+func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]string, signed map[string][]byte) (*ownerPlan, error) {
 	now := s.now().Unix()
 	present := map[string]bool{}
 	for _, r := range s.family(m) {
@@ -268,10 +256,6 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		}
 		if present[string(o.Hash)] {
 			o = o.clone()
-			if connected[string(o.Hash)] && o.ProvedAt == 0 {
-				o.ProvedAt = now
-				changed = true
-			}
 			if sig, ok := signed[string(o.Hash)]; ok && listed[string(o.Hash)] && !hmac.Equal(o.Signer, sig) {
 				o.Signer = slices.Clone(sig)
 				changed = true
@@ -285,9 +269,8 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		}
 	}
 	for _, n := range root.Notices {
-		// A proof mail to someone no longer an owner, or just proved by a connect
-		// reply, is moot. Other notices stay.
-		if n.Kind == NoticeOwnerProof && (!present[string(n.ToHash)] || connected[string(n.ToHash)]) {
+		// A proof mail to someone no longer an owner is moot. Other notices stay.
+		if n.Kind == NoticeOwnerProof && !present[string(n.ToHash)] {
 			changed = true
 			continue
 		}
@@ -313,9 +296,6 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 			for _, r := range proved {
 				p.notices = append(p.notices, Notice{Kind: NoticeNewOwner, ToHash: r.Hash, To: r.Sealed, AboutHash: h, About: sealed})
 			}
-		}
-		if connected[string(h)] {
-			o.ProvedAt = now
 		}
 		p.state = append(p.state, o)
 	}

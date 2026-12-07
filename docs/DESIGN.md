@@ -38,8 +38,7 @@ Strict MTA-STS and CAA make that visible in public logs afterwards. They don't p
 
 Routing data is one object, encrypted with a key only the vaults and the edge hold. No
 plaintext address is stored or logged. The edge does see addresses in memory: the recipient of
-each SMTP session, the address on `POST /address`, and owner addresses on `PUT /routing` and
-`POST /connect`.
+each SMTP session, the address on `POST /address`, and owner addresses on `PUT /routing`.
 
 Fount can still link things it can compute. It holds the MAC key and the licenses, so it can
 link a mailbox to a license and test guessed addresses. Owner hashes are unsalted. S3 also
@@ -83,8 +82,26 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
 - The check runs in a child process with no keys, as `nobody` and with no network where the
   container allows it. Every DNS answer comes from the parent. DKIM keys are fetched over
   mail-send's DoH (the send link), which answers only DKIM key names. Until sending is on there
-  is no DNS, so each signature is a `temperror` and the mail waits for the user. A check that
-  can't run is stored as one that says so. Mail is never refused because of it.
+  is no DNS, so each signature is a `temperror`. A check that can't run is stored as one that
+  says so.
+- **An email agent takes mail only from its owners** (fount `email-only-agents.md` E1). A
+  worker address (a record with a handle above it) admits a message only when its From is one
+  of that worker's owners and the check carries the owner proof below (`signers.go`), so the
+  agent's address is in the To or Cc that owner's signer signed. Anything else gets
+  `550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount
+  with a personal Gmail or Outlook address and send from it, or ask your email admin to turn on
+  DKIM.` It names no address. Nothing
+  is stored or sequenced (`internal/routing/admit.go`, run by the store before it spends a
+  sequence). An owner whose work mail is signed by another domain (`*.onmicrosoft.com`,
+  `*.gappssmtp.com`) fails the proof and uses a personal address instead (fount
+  `owner-signer-confirmation.md`). A check that couldn't run, or a DNS failure on one of the owner's
+  signatures, gets `451` so the sender retries. Exempt: the handle's own address (the base,
+  not an agent, unless it's under the coordinator, which runs jobs from it) and `fount+<token>` proof replies. A reply to a connect mail gets no
+  exemption: its In-Reply-To proves nothing about who sent it.
+- **A paused agent refuses its owners' mail** with `550 5.7.1 This agent is paused.`, after
+  the owner check, so a stranger still gets the owners 550 and can't tell it's paused. Paused
+  is the record's flag that `POST /pause` and `POST /coordinator/pause` set. A lapsed agent
+  isn't paused here: its mail is still held until the lapse hold ends.
 - Unfetched mail expires after 30 days, with a signed expiry record. A message the sweep can't
   verify stays until a 45-day bucket rule deletes it with no record.
 - S3 traffic goes through a forwarder container with open egress, because Tinfoil's allowlist
@@ -109,12 +126,9 @@ paths `shim.paths` in `tinfoil-config.yml` lists. Timestamps must be within 5 mi
 captured in the 5 minutes before a restart can be replayed once after it. The route table, with
 each route's signer, is `routes` in `internal/deviceapi/deviceapi.go`.
 
-`POST /connect`, signed by the owner-change key, mails a would-be owner from the worker's own
-address. Its Message-ID is a MAC the edge alone can make, over the worker, the owner and the
-time. The response gives only when it expires; the device learns the Message-ID from the
-owner's reply, and presents it on `PUT /routing` as that owner's proof. The edge never reads
-the reply. A proof is good for 24 hours, for that worker and owner only. (`POST /connect` and
-`proofs` stay this release for the apps in the field, and go in the next.)
+`POST /connect` and `PUT /routing`'s `proofs` are gone (owners-only mail). A reply to a connect
+mail could only prove a would-be owner, and the gate now refuses mail from anyone who isn't
+one; `PUT /routing` ignores a `proofs` field an old app still sends.
 
 **Owner proof.** `/send` mails only owners the edge has proved read their address. The proof is
 the owner's own mail: when the edge stores a message for a worker whose sender check has a
@@ -209,7 +223,7 @@ or passkey keys). From the next request on, the old key gets 401 on every addres
 **Key custody on an enrolled mailbox** (security review 2026-11-19, H1 and M1). Once a
 mailbox is enrolled, the coordinator is its only authority. Enrolling drops the mailbox's
 owner-change key and passkey, and on an enrolled mailbox `POST /recover`, `POST /pause` (after
-the passkey verifies), `PUT /routing` and `POST /connect` answer 409 `coordinator_only`,
+the passkey verifies), `PUT /routing` answers 409 `coordinator_only`,
 whatever key signs them. `POST /address` named under an enrolled mailbox still takes the
 mailbox key, with no `Fount-Generation`: the mailbox key stays with the device that made the
 handle so it can add more workers under it, and a new address is its own record with its own

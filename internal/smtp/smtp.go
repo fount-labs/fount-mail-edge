@@ -13,6 +13,8 @@
 //   - Size and (later) per-mailbox / per-IP / per-sender limits apply.
 //   - The edge never parses MIME; it stores each raw message whole and answers
 //     250 only after the store confirms the write.
+//   - The store checks the sender before it writes. Mail an email agent refuses
+//     (not from a proved owner) answers 550, and a check that couldn't run 451.
 //
 // This version implements the state machine and the strict framing; storage is
 // whatever store.Store it is given (discarding, until M2 step 4).
@@ -467,7 +469,22 @@ func (se *session) command(ctx context.Context, verb, rest string) bool {
 			se.reply("452 4.3.1 sender domain over rate limit, retry later")
 			return true
 		}
+		// The store runs the sender check before it stores anything: an email agent
+		// takes mail only from its owners, proved by signature (routing.AdmitSender).
+		// The reply names no address, so it tells a stranger nothing about who owns it.
 		id, err := se.s.opt.Store.Put(ctx, se.envelope(recipient, sender), raw)
+		if errors.Is(err, store.ErrSenderRefused) {
+			se.reply("550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount with a personal Gmail or Outlook address and send from it, or ask your email admin to turn on DKIM.")
+			return true
+		}
+		if errors.Is(err, store.ErrAgentPaused) {
+			se.reply("550 5.7.1 This agent is paused.")
+			return true
+		}
+		if errors.Is(err, store.ErrSenderUnchecked) {
+			se.reply("451 4.7.0 sender could not be checked, try again later")
+			return true
+		}
 		if errors.Is(err, store.ErrConflict) {
 			// Another edge wrote routing data first, as happens during a deploy.
 			se.reply("451 4.3.0 try again shortly")

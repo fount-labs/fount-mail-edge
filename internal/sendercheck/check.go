@@ -336,6 +336,10 @@ func (s Signature) Strong() bool {
 	return s.Result == resultPass && goodAlg && !s.BodyLength && !s.Testing
 }
 
+// Temporary reports whether s couldn't be verified for now, as when DNS failed,
+// so a later check might pass.
+func (s Signature) Temporary() bool { return s.Result == resultTempError }
+
 // The window a signed Date must fall in, from arrival, for SignedBy. It's the
 // broker's and the app's window for running a job (fount-broker decide).
 const (
@@ -373,6 +377,13 @@ func Parse(b []byte) (*Verdict, bool) {
 		return nil, false
 	}
 	return &v.Verdict, true
+}
+
+// Unreadable reports whether a stored check says the message itself couldn't be
+// read, which no retry changes, rather than that the check couldn't run.
+func Unreadable(b []byte) bool {
+	var f failed
+	return json.Unmarshal(b, &f) == nil && f.V == Version && f.CheckedBy == "edge" && f.Error == errUnreadable
 }
 
 func recipientIn(h Headers, recipient string) bool {

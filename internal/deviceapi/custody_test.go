@@ -123,11 +123,9 @@ func TestCoordinatedMailboxRefusesOwnerChangeKey(t *testing.T) {
 	f, mb, c1 := custodyFixture(t)
 	wantCode(t, f.enroll(mb, c1), http.StatusOK, "")
 	routingBody, _ := json.Marshal(map[string]any{"version": 9, "owners": []string{"attacker@evil.example"}})
-	connect, _ := json.Marshal(map[string]string{"address": "worker@fountbox.com", "owner": "attacker@evil.example"})
 	try := func(mb mbox, status int, code string) {
 		t.Helper()
 		wantCode(t, f.serve(genRequest(t, mb.owner, mb.idHex, "PUT", "/routing", routingBody, "1")), status, code)
-		wantCode(t, f.serve(genRequest(t, mb.owner, mb.idHex, "POST", "/connect", connect, "1")), status, code)
 		if snap, _ := f.rt.Snapshot(mb.id); snap.RoutingVersion == 9 {
 			t.Fatal("the owner-change key re-owned a coordinated mailbox")
 		}
