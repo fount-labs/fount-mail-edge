@@ -173,3 +173,35 @@ func TestAgentAdmitsAConnectReply(t *testing.T) {
 		t.Fatalf("an expired ID: %v", err)
 	}
 }
+
+// A paused agent refuses its owners' mail as paused, so their server tells them,
+// and a stranger still learns only that it takes mail from its owners. A lapsed
+// agent isn't paused here: its mail is held until the account is paid.
+func TestPausedAgentRefusesItsOwners(t *testing.T) {
+	ctx := context.Background()
+	f, wid := agentFixture(t)
+	owner := signedMail("jane@example.com", agent, "example.com")
+	stranger := signedMail("mallory@example.org", agent, "example.org")
+
+	if err := f.s.SetLapsed(ctx, wid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AdmitSender(ctx, agent, owner); err != nil {
+		t.Fatalf("lapsed, owner: %v", err)
+	}
+	if err := f.s.SetPaused(ctx, wid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AdmitSender(ctx, agent, owner); !errors.Is(err, store.ErrAgentPaused) {
+		t.Fatalf("paused, owner: got %v, want ErrAgentPaused", err)
+	}
+	if err := f.s.AdmitSender(ctx, agent, stranger); !errors.Is(err, store.ErrSenderRefused) {
+		t.Fatalf("paused, stranger: got %v, want ErrSenderRefused", err)
+	}
+	if err := f.s.SetPaused(ctx, wid, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AdmitSender(ctx, agent, owner); err != nil {
+		t.Fatalf("resumed, owner: %v", err)
+	}
+}

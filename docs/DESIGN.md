@@ -95,6 +95,10 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   signatures, gets `451` so the sender retries. Exempt: the handle's own address (the base,
   not an agent), `fount+<token>` proof replies, and a reply to a connect mail that carries
   that agent's Connect ID for its From.
+- **A paused agent refuses its owners' mail** with `550 5.7.1 This agent is paused.`, after
+  the owner check, so a stranger still gets the owners 550 and can't tell it's paused. Paused
+  is the record's flag that `POST /pause` and `POST /coordinator/pause` set. A lapsed agent
+  isn't paused here: its mail is still held until the lapse hold ends.
 - Unfetched mail expires after 30 days, with a signed expiry record. A message the sweep can't
   verify stays until a 45-day bucket rule deletes it with no record.
 - S3 traffic goes through a forwarder container with open egress, because Tinfoil's allowlist

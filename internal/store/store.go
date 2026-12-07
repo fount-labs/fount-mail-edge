@@ -54,6 +54,10 @@ var ErrSenderRefused = errors.New("store: sender is not an owner of the recipien
 // or DNS failed. SMTP answers 451 so the sender retries.
 var ErrSenderUnchecked = errors.New("store: sender could not be checked")
 
+// ErrAgentPaused means the message is from one of the recipient's owners but the
+// agent is paused, so it would run nothing. SMTP answers 550 and nothing is stored.
+var ErrAgentPaused = errors.New("store: recipient agent is paused")
+
 // DefaultMaxMailboxBytes is the per-mailbox storage cap when New is given no
 // WithMaxMailboxBytes option: about 2 GB of unfetched mail (§6).
 const DefaultMaxMailboxBytes int64 = 2 << 30
@@ -287,7 +291,7 @@ func (s *realStore) Put(ctx context.Context, env Envelope, raw []byte) (string, 
 	check := s.senderCheck(ctx, env, raw, receivedAt)
 	if s.gate != nil {
 		if err := s.gate(ctx, env.Recipient, check); err != nil {
-			if !errors.Is(err, ErrSenderRefused) && !errors.Is(err, ErrSenderUnchecked) {
+			if !errors.Is(err, ErrSenderRefused) && !errors.Is(err, ErrSenderUnchecked) && !errors.Is(err, ErrAgentPaused) {
 				err = fmt.Errorf("%w: %w", ErrSenderUnchecked, err)
 			}
 			return "", err

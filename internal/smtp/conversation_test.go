@@ -1012,6 +1012,7 @@ func TestCommandsPipelinedBehindSTARTTLSAreDiscarded(t *testing.T) {
 type gatedStore struct {
 	captureStore
 	owners map[string]bool
+	paused bool
 }
 
 func (g *gatedStore) Put(ctx context.Context, env store.Envelope, raw []byte) (string, error) {
@@ -1030,6 +1031,9 @@ func (g *gatedStore) Put(ctx context.Context, env store.Envelope, raw []byte) (s
 	if !g.owners[from] {
 		return "", store.ErrSenderRefused
 	}
+	if g.paused {
+		return "", store.ErrAgentPaused
+	}
 	return g.captureStore.Put(ctx, env, raw)
 }
 
@@ -1040,14 +1044,17 @@ func TestAgentTakesMailOnlyFromItsOwners(t *testing.T) {
 	const agent = "ap.smith@fountbox.com"
 	for _, tc := range []struct {
 		name, msg, want string
+		paused          bool
 	}{
-		{"an owner, signed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nSubject: hi\r\n\r\nbody", "250"},
-		{"a stranger, signed", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners."},
-		{"an owner's From, unsigned", "From: jane@example.com\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners."},
-		{"the check failed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nX-Test: check-fails\r\n\r\nbody", "451"},
+		{"an owner, signed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nSubject: hi\r\n\r\nbody", "250", false},
+		{"an owner, the agent paused", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This agent is paused.", true},
+		{"a stranger, the agent paused", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners.", true},
+		{"a stranger, signed", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners.", false},
+		{"an owner's From, unsigned", "From: jane@example.com\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners.", false},
+		{"the check failed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nX-Test: check-fails\r\n\r\nbody", "451", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := &gatedStore{owners: map[string]bool{"jane@example.com": true}}
+			st := &gatedStore{owners: map[string]bool{"jane@example.com": true}, paused: tc.paused}
 			addr := newTestServer(t, st, mapRecipients{agent: RecipientAccepting}, 4096)
 			c := dial(t, addr)
 			c.startTLS()

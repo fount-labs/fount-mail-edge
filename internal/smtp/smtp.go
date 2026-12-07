@@ -477,6 +477,10 @@ func (se *session) command(ctx context.Context, verb, rest string) bool {
 			se.reply("550 5.7.1 This address only takes mail from its owners.")
 			return true
 		}
+		if errors.Is(err, store.ErrAgentPaused) {
+			se.reply("550 5.7.1 This agent is paused.")
+			return true
+		}
 		if errors.Is(err, store.ErrSenderUnchecked) {
 			se.reply("451 4.7.0 sender could not be checked, try again later")
 			return true

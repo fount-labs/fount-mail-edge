@@ -20,6 +20,13 @@ import (
 // window. Anything else is refused during delivery, so a stranger's own server
 // tells them and nothing is stored.
 //
+// An owner's mail to a paused agent (Paused, set by POST /pause or POST
+// /coordinator/pause) is refused too, so their own server tells them it's paused.
+// The owner check comes first: a stranger learns only that the address takes mail
+// from its owners, not whether the agent is paused. A lapsed agent isn't paused
+// here: its mail is held until the lapse hold ends (Status), and the coordinator
+// runs it once the account is paid.
+//
 // Exempt, because the edge or the account relies on them:
 //
 //   - A handle's own record, the base address (Root empty). It isn't an agent:
@@ -35,7 +42,8 @@ import (
 // AdmitSender is the store's SenderGate (store.WithSenderGate): nil to store the
 // message, store.ErrSenderRefused when recipient is an agent and the message isn't
 // from a proved owner, and store.ErrSenderUnchecked when the check couldn't run or
-// DNS failed for one of the owner's signatures, so the sender retries.
+// DNS failed for one of the owner's signatures, so the sender retries. An owner's
+// mail to a paused agent is store.ErrAgentPaused.
 func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte) error {
 	if _, ok := proofTag(recipient); ok {
 		return nil
@@ -76,6 +84,9 @@ func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte)
 		signer = root.OwnerState[i].Signer
 	}
 	if s.signedByOwner(v, signer, recipient) {
+		if m.Paused {
+			return store.ErrAgentPaused
+		}
 		return nil
 	}
 	is := s.ownerSigner(v, signer)

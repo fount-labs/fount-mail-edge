@@ -90,7 +90,7 @@ func TestMailCrossesTheLink(t *testing.T) {
 	}
 	// The sender gate's verdicts cross the link as themselves, so front answers
 	// 550 and 451 the way a one-container edge does.
-	for _, want := range []error{store.ErrSenderRefused, store.ErrSenderUnchecked} {
+	for _, want := range []error{store.ErrSenderRefused, store.ErrSenderUnchecked, store.ErrAgentPaused} {
 		st.err = fmt.Errorf("gate: %w", want)
 		if _, err := c.Put(ctx, env, raw); !errors.Is(err, want) {
 			t.Errorf("%v came back as %v", want, err)
