@@ -173,6 +173,8 @@ type Store struct {
 	data  *Data
 	etag  string
 	stale bool // the object changed under us; reload before the next write
+	// loadedAt is when data was last known current: its last load or write.
+	loadedAt time.Time
 }
 
 // Option tunes a Store built by New.
@@ -312,7 +314,7 @@ func (s *Store) load(ctx context.Context) error {
 	if data.Mailboxes == nil {
 		data.Mailboxes = map[string]*Mailbox{}
 	}
-	s.data, s.etag = data, etag
+	s.data, s.etag, s.loadedAt = data, etag, s.clock()
 	return nil
 }
 
@@ -380,7 +382,7 @@ func (s *Store) persist(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	s.etag = etag
+	s.etag, s.loadedAt = etag, s.clock()
 	s.backup.write(ctx, out)
 	return nil
 }
@@ -955,4 +957,13 @@ func (s *Store) RenewEntitlement(ctx context.Context, mailboxID, licenseHash []b
 		return ErrLicenseMismatch
 	}
 	return s.update(ctx, s.family(m), func(f *Mailbox) { f.EntitlementExp = exp })
+}
+
+// clock is s.now, or the wall clock for a Store built only to write once
+// (Initialize, Restore).
+func (s *Store) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
 }

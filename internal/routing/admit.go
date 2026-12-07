@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/hex"
+	"errors"
+	"log"
 	"slices"
+	"time"
 
 	"github.com/fount-labs/fount-mail-edge/internal/sendercheck"
 	"github.com/fount-labs/fount-mail-edge/internal/store"
@@ -52,6 +55,28 @@ func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte)
 	if err := s.refresh(ctx); err != nil {
 		return store.ErrSenderUnchecked
 	}
+	err := s.admit(recipient, base, check)
+	if !errors.Is(err, store.ErrSenderRefused) && !errors.Is(err, store.ErrAgentPaused) ||
+		s.now().Sub(s.loadedAt) < refusalRecheck {
+		return err
+	}
+	// Only this instance's own lost writes mark its copy stale, so during a deploy
+	// another instance's PUT /routing (a new owner, a resume) would otherwise be
+	// refused here for good. Reload before a permanent refusal.
+	if err := s.load(ctx); err != nil {
+		log.Printf("routing: reload before refusing: %v", err)
+		return store.ErrSenderUnchecked
+	}
+	s.stale = false
+	return s.admit(recipient, base, check)
+}
+
+// refusalRecheck is how old the routing copy must be before a refusal reloads
+// it, so a run of strangers' mail reloads at most once a second.
+const refusalRecheck = time.Second
+
+// admit decides AdmitSender on the copy in hand. Caller holds s.mu.
+func (s *Store) admit(recipient, base string, check []byte) error {
 	m, ok := s.data.Mailboxes[hex.EncodeToString(s.MailboxID(base))]
 	if !ok || len(m.Root) == 0 {
 		return nil

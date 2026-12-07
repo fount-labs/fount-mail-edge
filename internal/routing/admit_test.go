@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
 	"github.com/fount-labs/fount-mail-edge/internal/sendercheck"
@@ -197,5 +198,39 @@ func TestPausedAgentRefusesItsOwners(t *testing.T) {
 	}
 	if err := f.s.AdmitSender(ctx, agent, owner); err != nil {
 		t.Fatalf("resumed, owner: %v", err)
+	}
+}
+
+// During a deploy two instances run. Only an instance's own lost write marks its
+// copy stale, so a refusal reloads first: the other instance's new owner, or its
+// resume, holds here too. (A stale admit needs no reload: storing it spends a
+// sequence, which conflicts and reloads.) Within a second of the last load it decides on the copy
+// in hand, so a run of refusals reloads at most once a second.
+func TestRefusalReloadsAStaleCopy(t *testing.T) {
+	ctx := context.Background()
+	f, wid := agentFixture(t)
+	other := f.reload(t)
+	bob := signedMail("bob@example.net", agent, "example.net")
+	jane := signedMail("jane@example.com", agent, "example.com")
+
+	f.set(t, wid, 2, "jane@example.com", "bob@example.net")
+	if err := other.AdmitSender(ctx, agent, bob); !errors.Is(err, store.ErrSenderRefused) {
+		t.Fatalf("within a second of loading: got %v, want the copy in hand's refusal", err)
+	}
+	f.clk.t = f.clk.t.Add(2 * time.Second)
+	if err := other.AdmitSender(ctx, agent, bob); err != nil {
+		t.Fatalf("new owner on the other instance: %v", err)
+	}
+
+	if err := f.s.SetPaused(ctx, wid, true); err != nil {
+		t.Fatal(err)
+	}
+	paused := f.reload(t)
+	if err := f.s.SetPaused(ctx, wid, false); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.t = f.clk.t.Add(2 * time.Second)
+	if err := paused.AdmitSender(ctx, agent, jane); err != nil {
+		t.Fatalf("resumed on the other instance: %v", err)
 	}
 }
