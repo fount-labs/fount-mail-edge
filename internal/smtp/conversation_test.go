@@ -1042,15 +1042,16 @@ func (g *gatedStore) Put(ctx context.Context, env store.Envelope, raw []byte) (s
 // stores anything.
 func TestAgentTakesMailOnlyFromItsOwners(t *testing.T) {
 	const agent = "ap.smith@fountbox.com"
+	const notOwner = "550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount with this address, or use a personal Gmail or Outlook address."
 	for _, tc := range []struct {
 		name, msg, want string
 		paused          bool
 	}{
 		{"an owner, signed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nSubject: hi\r\n\r\nbody", "250", false},
 		{"an owner, the agent paused", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This agent is paused.", true},
-		{"a stranger, the agent paused", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners.", true},
-		{"a stranger, signed", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners.", false},
-		{"an owner's From, unsigned", "From: jane@example.com\r\nSubject: hi\r\n\r\nbody", "550 5.7.1 This address only takes mail from its owners.", false},
+		{"a stranger, the agent paused", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", notOwner, true},
+		{"a stranger, signed", "DKIM-Signature: v=1\r\nFrom: mallory@example.org\r\nSubject: hi\r\n\r\nbody", notOwner, false},
+		{"an owner's From, unsigned", "From: jane@example.com\r\nSubject: hi\r\n\r\nbody", notOwner, false},
 		{"the check failed", "DKIM-Signature: v=1\r\nFrom: jane@example.com\r\nX-Test: check-fails\r\n\r\nbody", "451", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

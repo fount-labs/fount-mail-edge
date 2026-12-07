@@ -89,9 +89,12 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   worker address (a record with a handle above it) admits a message only when its From is one
   of that worker's owners and the check carries the owner proof below (`signers.go`), so the
   agent's address is in the To or Cc that owner's signer signed. Anything else gets
-  `550 5.7.1 This address only takes mail from its owners.`, which names no address, and
-  nothing is stored or sequenced (`internal/routing/admit.go`, run by the store before it
-  spends a sequence). A check that couldn't run, or a DNS failure on one of the owner's
+  `550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount
+  with this address, or use a personal Gmail or Outlook address.` It names no address. Nothing
+  is stored or sequenced (`internal/routing/admit.go`, run by the store before it spends a
+  sequence). An owner whose work mail is signed by another domain (`*.onmicrosoft.com`,
+  `*.gappssmtp.com`) fails the proof and uses a personal address instead (fount
+  `owner-signer-confirmation.md`). A check that couldn't run, or a DNS failure on one of the owner's
   signatures, gets `451` so the sender retries. Exempt: the handle's own address (the base,
   not an agent), `fount+<token>` proof replies, and a reply to a connect mail that carries
   that agent's Connect ID for its From.
