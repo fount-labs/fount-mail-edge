@@ -59,24 +59,36 @@ func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte)
 		return store.ErrSenderUnchecked
 	}
 	err := s.admit(recipient, base, check)
-	if !errors.Is(err, store.ErrSenderRefused) && !errors.Is(err, store.ErrAgentPaused) ||
-		s.now().Sub(s.loadedAt) < refusalRecheck {
+	if !errors.Is(err, store.ErrSenderRefused) && !errors.Is(err, store.ErrAgentPaused) {
 		return err
 	}
 	// Only this instance's own lost writes mark its copy stale, so during a deploy
 	// another instance's PUT /routing (a new owner, a resume) would otherwise be
-	// refused here for good. Reload before a permanent refusal.
-	if err := s.load(ctx); err != nil {
-		log.Printf("routing: reload before refusing: %v", err)
-		return store.ErrSenderUnchecked
+	// refused here for good. Reload before a permanent refusal, at most once per
+	// refusalRecheck, counting failed attempts, so an S3 outage doesn't make every
+	// refusal a GET under s.mu. A failed reload answers from the copy in hand.
+	now := s.now()
+	if now.Sub(s.loadedAt) < refusalRecheck || now.Sub(s.reloadTriedAt) < refusalRecheck {
+		return err
+	}
+	s.reloadTriedAt = now
+	rctx, cancel := context.WithTimeout(ctx, refusalReloadTimeout)
+	defer cancel()
+	if lerr := s.load(rctx); lerr != nil {
+		log.Printf("routing: reload before refusing: %v", lerr)
+		return err
 	}
 	s.stale = false
 	return s.admit(recipient, base, check)
 }
 
-// refusalRecheck is how old the routing copy must be before a refusal reloads
-// it, so a run of strangers' mail reloads at most once a second.
+// refusalRecheck is how old the routing copy, or the last attempt to reload it,
+// must be before a refusal reloads it, so a run of strangers' mail reloads at
+// most once a second.
 const refusalRecheck = time.Second
+
+// refusalReloadTimeout bounds a refusal's reload, which holds s.mu.
+const refusalReloadTimeout = 2 * time.Second
 
 // admit decides AdmitSender on the copy in hand. Caller holds s.mu.
 func (s *Store) admit(recipient, base string, check []byte) error {

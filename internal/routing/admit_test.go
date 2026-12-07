@@ -267,3 +267,50 @@ func TestRefusalReloadsAStaleCopy(t *testing.T) {
 		t.Fatalf("resumed on the other instance: %v", err)
 	}
 }
+
+// downBlobs fails GetVersioned while fail is set, and counts the calls.
+type downBlobs struct {
+	*memBlobs
+	fail bool
+	gets int
+}
+
+func (b *downBlobs) GetVersioned(ctx context.Context, k string) ([]byte, string, error) {
+	b.gets++
+	if b.fail {
+		return nil, "", errors.New("s3 down")
+	}
+	return b.memBlobs.GetVersioned(ctx, k)
+}
+
+// A reload that fails answers from the copy in hand, and the next refusal within
+// a second doesn't try again, so an outage costs one GET a second under the lock,
+// not one per stranger.
+func TestFailedRefusalReloadIsRateLimited(t *testing.T) {
+	ctx := context.Background()
+	f, wid := agentFixture(t)
+	fb := &downBlobs{memBlobs: f.blobs}
+	other := newStore(t, fb, f.rk, f.mk, routing.WithClock(f.clk.now))
+	bob := signedMail("bob@example.net", agent, "example.net")
+	f.set(t, wid, 2, "jane@example.com", "bob@example.net")
+
+	f.clk.t = f.clk.t.Add(2 * time.Second)
+	fb.fail, fb.gets = true, 0
+	for range 3 {
+		if err := other.AdmitSender(ctx, agent, bob); !errors.Is(err, store.ErrSenderRefused) {
+			t.Fatalf("reload failing: got %v, want the copy in hand's refusal", err)
+		}
+	}
+	if fb.gets != 1 {
+		t.Fatalf("%d reloads in one second, want 1", fb.gets)
+	}
+	f.clk.t = f.clk.t.Add(2 * time.Second)
+	if err := other.AdmitSender(ctx, agent, bob); !errors.Is(err, store.ErrSenderRefused) || fb.gets != 2 {
+		t.Fatalf("a second later: %v after %d reloads, want a refusal after 2", err, fb.gets)
+	}
+	fb.fail = false
+	f.clk.t = f.clk.t.Add(2 * time.Second)
+	if err := other.AdmitSender(ctx, agent, bob); err != nil {
+		t.Fatalf("S3 back: %v", err)
+	}
+}

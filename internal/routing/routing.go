@@ -175,6 +175,8 @@ type Store struct {
 	stale bool // the object changed under us; reload before the next write
 	// loadedAt is when data was last known current: its last load or write.
 	loadedAt time.Time
+	// reloadTriedAt is when a refusal last tried to reload (admit.go).
+	reloadTriedAt time.Time
 }
 
 // Option tunes a Store built by New.
