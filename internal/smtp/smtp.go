@@ -474,7 +474,7 @@ func (se *session) command(ctx context.Context, verb, rest string) bool {
 		// The reply names no address, so it tells a stranger nothing about who owns it.
 		id, err := se.s.opt.Store.Put(ctx, se.envelope(recipient, sender), raw)
 		if errors.Is(err, store.ErrSenderRefused) {
-			se.reply("550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount with this address, or use a personal Gmail or Outlook address.")
+			se.reply("550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount with a personal Gmail or Outlook address and send from it, or ask your email admin to turn on DKIM.")
 			return true
 		}
 		if errors.Is(err, store.ErrAgentPaused) {
