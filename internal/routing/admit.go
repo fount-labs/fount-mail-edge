@@ -32,6 +32,9 @@ import (
 //
 //   - A handle's own record, the base address (Root empty). It isn't an agent:
 //     it holds the mailbox key, passkey and renewal, and keeps today's behaviour.
+//     A handle record under the coordinator is gated anyway: the coordinator runs
+//     jobs from the mailboxes it enrolls, and an agent made before 2026-11-20
+//     could be the bare handle.
 //   - "fount+<token>" owner-proof replies never get here: ProofIntake takes them
 //     before the store.
 //   - A recipient no record claims: the store refuses it as no such user.
@@ -78,7 +81,7 @@ const refusalRecheck = time.Second
 // admit decides AdmitSender on the copy in hand. Caller holds s.mu.
 func (s *Store) admit(recipient, base string, check []byte) error {
 	m, ok := s.data.Mailboxes[hex.EncodeToString(s.MailboxID(base))]
-	if !ok || len(m.Root) == 0 {
+	if !ok || len(m.Root) == 0 && !m.Coordinated {
 		return nil
 	}
 	v, ok := sendercheck.Parse(check)

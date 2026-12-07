@@ -135,6 +135,24 @@ func TestNonAgentsAreNotGated(t *testing.T) {
 	}
 }
 
+// A handle record under the coordinator runs jobs (an agent from before the base
+// address was hidden), so it's gated like any agent.
+func TestCoordinatedHandleIsGated(t *testing.T) {
+	ctx := context.Background()
+	f, _ := agentFixture(t)
+	if err := f.s.EnrollCoordinator(ctx, f.id, 1, []byte(edKey(t).Public().(ed25519.PublicKey))); err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, f.id, 1, "jane@example.com")
+	const handle = "smith@fountbox.com"
+	if err := f.s.AdmitSender(ctx, handle, signedMail("mallory@example.org", handle, "example.org")); !errors.Is(err, store.ErrSenderRefused) {
+		t.Fatalf("stranger to a coordinated handle: got %v, want ErrSenderRefused", err)
+	}
+	if err := f.s.AdmitSender(ctx, handle, signedMail("jane@example.com", handle, "example.com")); err != nil {
+		t.Fatalf("owner to a coordinated handle: %v", err)
+	}
+}
+
 // A reply to mail the agent sent gets no exemption: In-Reply-To and References
 // carry no proof of who sent it, so an unsigned reply with a forged From is
 // refused, and an owner's signed reply to a paused agent is refused as paused.
