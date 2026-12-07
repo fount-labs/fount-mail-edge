@@ -63,6 +63,10 @@ func TestAgentRefusesEveryoneElse(t *testing.T) {
 			change(v)
 		})
 	}
+	// Each case below changes one thing about mail the gate takes.
+	if f, _ := agentFixture(t); f.s.AdmitSender(context.Background(), agent, jane(func(*sendercheck.Verdict) {})) != nil {
+		t.Fatal("the unchanged message is refused")
+	}
 	for name, c := range map[string][]byte{
 		"a stranger, signed":                signedMail("mallory@example.org", agent, "example.org"),
 		"an owner's From, unsigned (spoof)": jane(func(v *sendercheck.Verdict) { v.DKIM = []sendercheck.Signature{} }),
@@ -73,7 +77,18 @@ func TestAgentRefusesEveryoneElse(t *testing.T) {
 			s := int64(-sendercheck.MaxDateAge.Seconds() - 1)
 			v.DateSkewSeconds = &s
 		}),
-		"no single From":        jane(func(v *sendercheck.Verdict) { v.From = sendercheck.From{Error: "2 From fields"} }),
+		"no single From":      jane(func(v *sendercheck.Verdict) { v.From = sendercheck.From{Error: "2 From fields"} }),
+		"a body length (l=)":  jane(func(v *sendercheck.Verdict) { v.DKIM[0].BodyLength = true }),
+		"a testing key (t=y)": jane(func(v *sendercheck.Verdict) { v.DKIM[0].Testing = true }),
+		"a weak RSA key": jane(func(v *sendercheck.Verdict) {
+			v.DKIM[0].Algorithm, v.DKIM[0].KeyBits = "rsa-sha256", 512
+		}),
+		"rsa-sha1": jane(func(v *sendercheck.Verdict) {
+			v.DKIM[0].Algorithm, v.DKIM[0].KeyBits = "rsa-sha1", 2048
+		}),
+		"From not covered": jane(func(v *sendercheck.Verdict) {
+			v.DKIM[0].Covers, v.DKIM[0].Unsigned = false, []string{"from"}
+		}),
 		"an unreadable message": sendercheck.Failed("the message header couldn't be read"),
 	} {
 		t.Run(name, func(t *testing.T) {
