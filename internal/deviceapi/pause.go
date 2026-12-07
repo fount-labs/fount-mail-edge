@@ -17,11 +17,12 @@ import (
 // Pauser holds a worker's pause flag (design §8 POST /pause, §12). routing.Store
 // implements it, and New picks it up from the Mutator.
 //
-// Paused stops work, not mail. SMTP still accepts and stores the worker's mail,
-// because a bounce would lose client mail the sender can't see was refused, and
-// the Device API's reads still work, so the home device keeps fetching and holds
-// what arrives. GET /mail carries the flag, and the broker starts no job for a
-// paused worker. POST /send refuses while paused. The owner notices still go.
+// Paused stops work and mail. SMTP refuses an owner's mail to a paused email
+// agent with "550 5.7.1 This agent is paused." (routing.AdmitSender), so their
+// own server tells them; only owners mail an agent, and a stranger still gets the
+// owners-only 550. Mail stored before the pause stays readable, GET /mail carries
+// the flag, and the coordinator runs nothing for a paused worker. POST /send
+// refuses while paused. The owner notices still go.
 type Pauser interface {
 	SetPaused(ctx context.Context, mailboxID []byte, paused bool) error
 	Paused(mailboxID []byte) bool
