@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -464,4 +465,16 @@ func TestPause(t *testing.T) {
 	if err := f.s.SetPaused(ctx, make([]byte, 32), true); !errors.Is(err, routing.ErrNoMailbox) {
 		t.Fatalf("unknown worker: %v", err)
 	}
+}
+
+func (f *ownerFixture) state(t *testing.T, owner string) routing.Owner {
+	t.Helper()
+	m, _ := f.s.Snapshot(f.id)
+	for _, o := range m.OwnerState {
+		if hmac.Equal(o.Hash, f.hash(owner)) {
+			return o
+		}
+	}
+	t.Fatalf("%s isn't an owner", owner)
+	return routing.Owner{}
 }

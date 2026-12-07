@@ -155,7 +155,6 @@ var routes = map[string]route{
 	"POST /entitlement":    {sigAddress, "M2", "Renews the mailbox's entitlement"},
 	"POST /pause":          {sigPasskey, "M3", "Pauses or resumes a worker from another device"},
 	"POST /send":           {sigAddress, "M3", "Sends to owners"},
-	"POST /connect":        {sigOwnerChange, "M3", "Mails a would-be owner from the worker; their reply proves them on PUT /routing"},
 	"POST /reset":          {sigStripe, "M3", "Starts a new mailbox on the same handle"},
 	"GET /pause/{id}":      {sigNone, "M3", "Issues a pause challenge bound to a worker and a state (§12)"},
 
@@ -178,7 +177,6 @@ var built = map[string]bool{
 	"GET /pause/{id}": true,
 	"POST /pause":     true,
 	"POST /send":      true,
-	"POST /connect":   true,
 
 	"PUT /coordinator":              true,
 	"POST /coordinator/generation":  true,
@@ -229,7 +227,7 @@ type Provisioner interface {
 // stubs.
 type Mutator interface {
 	AddAddress(ctx context.Context, p routing.NewAddress) (mailboxID []byte, err error)
-	SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, signers map[string]string, proofs ...routing.ConnectProof) error
+	SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, signers map[string]string) error
 	RenewEntitlement(ctx context.Context, mailboxID, licenseHash []byte, exp int64) error
 	RotateKeys(ctx context.Context, mailboxID []byte, k routing.RotatedKeys) (newMailboxKeyHash []byte, err error)
 	PasskeyOf(mailboxID []byte) (credPubKey []byte, ok bool)
@@ -256,9 +254,6 @@ type Options struct {
 
 	// Sender backs POST /send (M3). nil leaves it 501.
 	Sender Sender
-
-	// Connector backs POST /connect. nil, sending off, answers 503.
-	Connector Connector
 
 	// CoordinatorAuthority is the Cloud vault's Ed25519 public key that signs
 	// coordinator generation certificates. nil leaves the coordinator routes 501,
@@ -288,7 +283,6 @@ type API struct {
 	nonces        *nonceCache
 	handleLimiter *limit.Limiter
 	sender        Sender
-	connector     Connector
 	coord         Coordination         // from the Mutator; nil leaves the coordinator routes 501
 	sentLookup    SentLookup           // from the Sender; nil leaves POST /sent/query 501
 	lapser        Lapser               // from the Mutator; nil leaves POST /coordinator/lapse 501
@@ -315,7 +309,6 @@ func New(o Options) *API {
 		nonces:        newNonceCache(),
 		handleLimiter: o.HandleLimiter,
 		sender:        o.Sender,
-		connector:     o.Connector,
 		authority:     o.CoordinatorAuthority,
 	}
 	if a.handleLimiter == nil {
@@ -377,8 +370,6 @@ func (a *API) handler(pattern string, rt route, mail store.MailReader, boots sto
 		return a.sendMail()
 	case a.sentLookup != nil && pattern == "POST /sent/query":
 		return a.querySent()
-	case pattern == "POST /connect":
-		return a.connect()
 	case a.coordinationLive() && pattern == "PUT /coordinator":
 		return a.putCoordinator()
 	case a.coordinationLive() && pattern == "POST /coordinator/generation":

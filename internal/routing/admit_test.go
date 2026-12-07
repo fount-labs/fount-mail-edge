@@ -134,15 +134,14 @@ func TestNonAgentsAreNotGated(t *testing.T) {
 	}
 }
 
-// A reply to a connect mail gets no exemption: In-Reply-To and References carry
-// no proof, so an unsigned reply with a forged From is refused, and an owner's
-// signed reply to a paused agent is refused as paused.
-func TestAgentConnectReplyIsNotExempt(t *testing.T) {
+// A reply to mail the agent sent gets no exemption: In-Reply-To and References
+// carry no proof of who sent it, so an unsigned reply with a forged From is
+// refused, and an owner's signed reply to a paused agent is refused as paused.
+func TestAgentReplyIsNotExempt(t *testing.T) {
 	ctx := context.Background()
 	f, wid := agentFixture(t)
-	issued := f.clk.t.Unix()
+	const id = "<c.1765000000.abcdefghijklmnopqrstuvwxyz@fountbox.com>"
 	for _, from := range []string{"bob@example.net", "jane@example.com"} {
-		id := routing.ConnectID(issued, f.s.ConnectMAC(wid, from, issued), "@fountbox.com")
 		unsigned := check(func(v *sendercheck.Verdict) {
 			v.From = sendercheck.From{Address: from, Domain: domainOf(from)}
 			v.Headers.To = []string{agent}
@@ -151,13 +150,12 @@ func TestAgentConnectReplyIsNotExempt(t *testing.T) {
 			v.DKIM = []sendercheck.Signature{}
 		})
 		if err := f.s.AdmitSender(ctx, agent, unsigned); !errors.Is(err, store.ErrSenderRefused) {
-			t.Fatalf("unsigned connect reply from %s: got %v, want ErrSenderRefused", from, err)
+			t.Fatalf("unsigned reply from %s: got %v, want ErrSenderRefused", from, err)
 		}
 	}
 	if err := f.s.SetPaused(ctx, wid, true); err != nil {
 		t.Fatal(err)
 	}
-	id := routing.ConnectID(issued, f.s.ConnectMAC(wid, "jane@example.com", issued), "@fountbox.com")
 	signed := check(func(v *sendercheck.Verdict) {
 		v.From = sendercheck.From{Address: "jane@example.com", Domain: "example.com"}
 		v.Headers.To = []string{agent}
@@ -166,7 +164,7 @@ func TestAgentConnectReplyIsNotExempt(t *testing.T) {
 		v.DKIM[0].Aligned = true
 	})
 	if err := f.s.AdmitSender(ctx, agent, signed); !errors.Is(err, store.ErrAgentPaused) {
-		t.Fatalf("owner's connect reply to a paused agent: got %v, want ErrAgentPaused", err)
+		t.Fatalf("owner's reply to a paused agent: got %v, want ErrAgentPaused", err)
 	}
 }
 
