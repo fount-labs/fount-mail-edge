@@ -90,6 +90,35 @@ const refusalRecheck = time.Second
 // refusalReloadTimeout bounds a refusal's reload, which holds s.mu.
 const refusalReloadTimeout = 2 * time.Second
 
+// AdmitSequence is NextSequence for a message the gate admitted: it decides the
+// gate again on the copy it spends the sequence from, under the same lock, so a
+// reload or an owner change between the gate and the sequence can't store a
+// message the current copy refuses (store.AdmittingDirectory).
+func (s *Store) AdmitSequence(ctx context.Context, mailboxID []byte, recipient string, check []byte) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.refresh(ctx); err != nil {
+		return 0, err
+	}
+	if err := s.decide(recipient, check); err != nil {
+		return 0, err
+	}
+	return s.nextSequence(ctx, mailboxID)
+}
+
+// decide is the gate on the copy in hand, for any recipient. Caller holds s.mu.
+func (s *Store) decide(recipient string, check []byte) error {
+	if _, ok := proofTag(recipient); ok {
+		return nil
+	}
+	recipient = normalize(recipient)
+	base, _, ok := untagged(recipient)
+	if !ok {
+		return nil
+	}
+	return s.admit(recipient, base, check)
+}
+
 // admit decides AdmitSender on the copy in hand. Caller holds s.mu.
 func (s *Store) admit(recipient, base string, check []byte) error {
 	m, ok := s.data.Mailboxes[hex.EncodeToString(s.MailboxID(base))]

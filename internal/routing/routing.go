@@ -533,6 +533,11 @@ func (s *Store) NextSequence(ctx context.Context, mailboxID []byte) (uint64, err
 	if err := s.refresh(ctx); err != nil {
 		return 0, err
 	}
+	return s.nextSequence(ctx, mailboxID)
+}
+
+// nextSequence spends mailboxID's next sequence. Caller holds s.mu.
+func (s *Store) nextSequence(ctx context.Context, mailboxID []byte) (uint64, error) {
 	key := hex.EncodeToString(mailboxID)
 	m, ok := s.data.Mailboxes[key]
 	if !ok {

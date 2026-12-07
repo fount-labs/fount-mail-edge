@@ -168,3 +168,49 @@ func TestSMTPGoesThroughTheRealGate(t *testing.T) {
 		})
 	}
 }
+
+// The gate and the sequence are one decision: a pause or an owner removed after
+// the gate admits a message, before its sequence is spent, refuses it there,
+// with nothing stored and no sequence spent.
+func TestGateIsDecidedAgainAtTheSequence(t *testing.T) {
+	ctx := context.Background()
+	raw := []byte("DKIM-Signature: d=example.com\r\nFrom: jane@example.com\r\nTo: " + agent + "\r\nSubject: hi\r\n\r\nbody\r\n")
+	for _, tc := range []struct {
+		name   string
+		change func(f *ownerFixture, wid []byte) error
+		want   error
+	}{
+		{"paused in between", func(f *ownerFixture, wid []byte) error { return f.s.SetPaused(ctx, wid, true) }, store.ErrAgentPaused},
+		{"owner removed in between", func(f *ownerFixture, wid []byte) error {
+			return f.s.SetOwners(ctx, wid, 2, []string{"bob@example.net"}, nil)
+		}, store.ErrSenderRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, wid := agentFixture(t)
+			gate := func(ctx context.Context, rcpt string, check []byte) error {
+				err := f.s.AdmitSender(ctx, rcpt, check)
+				if err == nil {
+					if cerr := tc.change(f, wid); cerr != nil {
+						t.Fatal(cerr)
+					}
+				}
+				return err
+			}
+			st := store.New(f.s, f.blobs, edKey(t), make([]byte, 16),
+				store.WithSenderCheck(headerCheck), store.WithSenderGate(gate))
+			before, _ := f.s.Snapshot(wid)
+			if _, err := st.Put(ctx, store.Envelope{Recipient: agent, Sender: "jane@example.com"}, raw); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if after, _ := f.s.Snapshot(wid); after.Sequence != before.Sequence {
+				t.Fatalf("sequence %d -> %d for a refused message", before.Sequence, after.Sequence)
+			}
+		})
+	}
+	f, _ := agentFixture(t)
+	st := store.New(f.s, f.blobs, edKey(t), make([]byte, 16),
+		store.WithSenderCheck(headerCheck), store.WithSenderGate(f.s.AdmitSender))
+	if _, err := st.Put(ctx, store.Envelope{Recipient: agent, Sender: "jane@example.com"}, raw); err != nil {
+		t.Fatalf("nothing in between: %v", err)
+	}
+}

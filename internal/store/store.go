@@ -94,6 +94,14 @@ type Directory interface {
 	NextSequence(ctx context.Context, mailboxID []byte) (uint64, error)
 }
 
+// AdmittingDirectory is a Directory that can decide the sender gate again in the
+// same step that spends the sequence (routing.Store). With a SenderGate, the
+// store uses it, so nothing that changes the owners between the gate and the
+// sequence lets a refused message through. Its gate errors are the gate's.
+type AdmittingDirectory interface {
+	AdmitSequence(ctx context.Context, mailboxID []byte, recipient string, check []byte) (uint64, error)
+}
+
 // Object is one entry in a Blobs listing: an object's full key, its size in
 // bytes, and when it was last written. Size lets the store report GET /mail
 // sizes and sum a mailbox's usage for the storage quota; Modified (S3's
@@ -323,7 +331,15 @@ func (s *realStore) Put(ctx context.Context, env Envelope, raw []byte) (string, 
 	// record. A crash can still leave a gap, and that's what the broker's check is for.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeBudget)
 	defer cancel()
-	seq, err := s.dir.NextSequence(ctx, addr.MailboxID)
+	var seq uint64
+	if ad, ok := s.dir.(AdmittingDirectory); ok && s.gate != nil {
+		seq, err = ad.AdmitSequence(ctx, addr.MailboxID, env.Recipient, check)
+		if errors.Is(err, ErrSenderRefused) || errors.Is(err, ErrSenderUnchecked) || errors.Is(err, ErrAgentPaused) {
+			return "", err
+		}
+	} else {
+		seq, err = s.dir.NextSequence(ctx, addr.MailboxID)
+	}
 	if err != nil {
 		return "", fmt.Errorf("sequence: %w", err)
 	}
