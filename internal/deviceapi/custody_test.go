@@ -208,6 +208,49 @@ func TestCoordinatorWritesRoutingAndPause(t *testing.T) {
 	wantCode(t, f.serve(genRequest(t, mb.sign, mb.idHex, "POST", "/coordinator/pause", pause, "1")), http.StatusUnauthorized, "")
 }
 
+// Allowed-senders plan, E1: the coordinator marks which owners are senders.
+func TestCoordinatorRoutingMarksSenders(t *testing.T) {
+	f, mb, c1 := custodyFixture(t)
+	wantCode(t, f.enroll(mb, c1), http.StatusOK, "")
+	write := func(version int, owners, senders []string) *httptest.ResponseRecorder {
+		body := map[string]any{"mailbox_id": mb.idHex, "version": version, "owners": owners}
+		if senders != nil {
+			body["senders"] = senders
+		}
+		b, _ := json.Marshal(body)
+		return f.serve(genRequest(t, c1.priv, c1.id, "POST", "/coordinator/routing", b, "1"))
+	}
+	senders := func() int {
+		snap, _ := f.rt.Snapshot(mb.id)
+		n := 0
+		for _, o := range snap.OwnerState {
+			if o.Sender {
+				n++
+			}
+		}
+		return n
+	}
+	owners := []string{"pat@smithcpa.com", "ann@client.com"}
+	wantCode(t, write(3, owners, []string{"ANN@client.com "}), http.StatusOK, "")
+	if n := senders(); n != 1 {
+		t.Fatalf("%d senders stored, want 1", n)
+	}
+	wantCode(t, write(4, owners, []string{"bo@other.com"}), http.StatusBadRequest, "")
+	wantCode(t, write(4, owners, []string{""}), http.StatusBadRequest, "")
+	if snap, _ := f.rt.Snapshot(mb.id); snap.RoutingVersion != 3 {
+		t.Fatal("a refused senders write changed routing")
+	}
+	// An older coordinator sends no senders field: everyone is an owner again.
+	wantCode(t, write(4, owners, nil), http.StatusOK, "")
+	if n := senders(); n != 0 {
+		t.Fatalf("%d senders after a write without the field, want 0", n)
+	}
+	wantCode(t, write(5, owners, []string{}), http.StatusOK, "")
+	if n := senders(); n != 0 {
+		t.Fatalf("%d senders after an empty list, want 0", n)
+	}
+}
+
 // The device that made a handle keeps its mailbox key and adds more workers
 // under the handle after the handle's own address is enrolled. The key gets
 // nothing over the enrolled address: the new address is its own record, and

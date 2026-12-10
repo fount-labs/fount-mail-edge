@@ -34,6 +34,13 @@ import (
 // The state is the license's, so it lives on the handle's record: a new worker
 // copies the first worker's owners, and copying one isn't a new owner. Each
 // record's OwnerHashes still says who owns that worker.
+//
+// Some owners are senders (allowed-senders plan, E1): addresses the account's
+// owner let email a worker, a colleague or a firm's client. For mail a sender is
+// an owner in every respect: admitted, proved, replied to. What a sender never
+// gets is owner notices, since a new-owner notice names the address added, and
+// a firm's clients would learn each other's. Only the coordinator says who is a
+// sender, on POST /coordinator/routing; a device's PUT /routing lists none.
 
 const (
 	ownerAddressInfo = "fount-mail-edge/v1/owner-addresses"
@@ -52,6 +59,10 @@ const (
 
 var proofEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
+// ErrSender means a routing request's senders name an address that isn't one of
+// its owners (400).
+var ErrSender = errors.New("routing: sender is not an owner")
+
 // ErrOwnerLimit means an owner change would queue more than MaxNotices owner
 // notices.
 var ErrOwnerLimit = errors.New("routing: owner notice queue is full")
@@ -65,6 +76,9 @@ type Owner struct {
 	// Signer is the keyed hash of the DKIM domain the owner's mail is signed by
 	// when it isn't their address's own (signers.go). Nil means their own.
 	Signer []byte `json:"signer,omitempty"`
+	// Sender marks an added sender: an owner for mail who gets no owner notices.
+	// The last write that lists the owner sets it, so it can flip either way.
+	Sender bool `json:"sender,omitempty"`
 }
 
 func (o Owner) clone() Owner {
@@ -164,10 +178,18 @@ func (s *Store) rootOf(m *Mailbox) *Mailbox {
 // signed by, when it isn't their address's own. Each is recorded on the owner as
 // a keyed hash. An entry that is the owner's own domain clears it, and an owner
 // with no entry keeps whatever is recorded, so a device that can't see a signer
-// the coordinator recorded doesn't wipe it. A signer for an address not in owners, or one that isn't a lowercase
-// domain, is ErrSigner and nothing changes. A changed signer is written even at
-// the stored version.
-func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, signers map[string]string) error {
+// the coordinator recorded doesn't wipe it. A signer for an address not in
+// owners, or one that isn't a lowercase domain, is ErrSigner and nothing
+// changes. A changed signer is written even at the stored version.
+//
+// senders names the owners that are added senders, each one of owners (same
+// normalisation), or it's ErrSender and nothing changes. Every owner in owners
+// is recorded as a sender or not by this write, so nil makes them all owners
+// again, as a device's write and an older coordinator's do. A changed flag is
+// written even at the stored version. Notices go only to proved owners who
+// aren't senders, before or after this write: one write that turns an owner into
+// a sender and adds someone still tells them.
+func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64, owners []string, signers map[string]string, senders []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refresh(ctx); err != nil {
@@ -188,6 +210,10 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 	if err != nil {
 		return err
 	}
+	sending, err := s.checkSenders(owners, senders)
+	if err != nil {
+		return err
+	}
 	if version < m.RoutingVersion {
 		return ErrStaleVersion
 	}
@@ -196,7 +222,7 @@ func (s *Store) SetOwners(ctx context.Context, mailboxID []byte, version uint64,
 		return ErrStaleVersion
 	}
 	root := s.rootOf(m)
-	next, err := s.planOwners(root, m, hashes, addrs, signed)
+	next, err := s.planOwners(root, m, hashes, addrs, signed, sending)
 	if err != nil {
 		return err
 	}
@@ -223,11 +249,28 @@ type ownerPlan struct {
 	notices []Notice
 }
 
+// checkSenders validates a routing request's senders against its owners and
+// returns the set of their owner hashes.
+func (s *Store) checkSenders(owners, senders []string) (map[string]bool, error) {
+	if len(senders) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]bool, len(senders))
+	for _, addr := range senders {
+		addr = normalize(addr)
+		if addr == "" || !slices.ContainsFunc(owners, func(o string) bool { return normalize(o) == addr }) {
+			return nil, ErrSender
+		}
+		out[string(s.keyedHash(addr))] = true
+	}
+	return out, nil
+}
+
 // planOwners works out the license's owner state once m's owners are hashes.
 // signed maps each of hashes with an entry in signers to its signer hash, nil
-// for their own domain. It returns nil when nothing would change.
-// Caller holds s.mu.
-func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]string, signed map[string][]byte) (*ownerPlan, error) {
+// for their own domain; sending holds the hashes that are senders. It returns
+// nil when nothing would change. Caller holds s.mu.
+func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]string, signed map[string][]byte, sending map[string]bool) (*ownerPlan, error) {
 	now := s.now().Unix()
 	present := map[string]bool{}
 	for _, r := range s.family(m) {
@@ -251,7 +294,9 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 	var proved []Owner // owners who hear about this change
 	p := &ownerPlan{}
 	for _, o := range root.OwnerState {
-		if o.ProvedAt > 0 && len(o.Sealed) > 0 {
+		// An owner is told if they aren't a sender before or after this write.
+		told := o.ProvedAt > 0 && len(o.Sealed) > 0 && !(o.Sender && (!listed[string(o.Hash)] || sending[string(o.Hash)]))
+		if told {
 			proved = append(proved, o)
 		}
 		if present[string(o.Hash)] {
@@ -260,11 +305,15 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 				o.Signer = slices.Clone(sig)
 				changed = true
 			}
+			if listed[string(o.Hash)] && o.Sender != sending[string(o.Hash)] {
+				o.Sender = sending[string(o.Hash)]
+				changed = true
+			}
 			p.state = append(p.state, o)
 			continue
 		}
 		changed = true
-		if o.ProvedAt > 0 && len(o.Sealed) > 0 {
+		if told {
 			p.notices = append(p.notices, Notice{Kind: NoticeOwnerRemoved, ToHash: o.Hash, To: o.Sealed})
 		}
 	}
@@ -291,7 +340,7 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		if err != nil {
 			return nil, err
 		}
-		o := Owner{Hash: h, Sealed: sealed, AddedAt: now, Signer: slices.Clone(signed[string(h)])}
+		o := Owner{Hash: h, Sealed: sealed, AddedAt: now, Signer: slices.Clone(signed[string(h)]), Sender: sending[string(h)]}
 		if !first {
 			for _, r := range proved {
 				p.notices = append(p.notices, Notice{Kind: NoticeNewOwner, ToHash: r.Hash, To: r.Sealed, AboutHash: h, About: sealed})

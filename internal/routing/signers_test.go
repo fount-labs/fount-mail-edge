@@ -109,7 +109,7 @@ func TestRecordedSignerProves(t *testing.T) {
 	if f.proveBy(t, worker, mail) {
 		t.Fatal("an unrecorded signer proved")
 	}
-	if err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com"}, map[string]string{"Jane@Example.com": gapps}); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com"}, map[string]string{"Jane@Example.com": gapps}, nil); err != nil {
 		t.Fatal(err)
 	}
 	o := f.state(t, "jane@example.com")
@@ -131,7 +131,7 @@ func TestRecordedSignerProves(t *testing.T) {
 // The owner's own domain counts alongside a recorded signer.
 func TestOwnDomainProvesWithARecordedSigner(t *testing.T) {
 	f := newOwnerFixture(t)
-	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, map[string]string{"jane@example.com": "tenant.onmicrosoft.com"}); err != nil {
+	if err := f.s.SetOwners(context.Background(), f.id, 1, []string{"jane@example.com"}, map[string]string{"jane@example.com": "tenant.onmicrosoft.com"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !f.proveBy(t, worker, signedMail("jane@example.com", worker, "example.com")) {
@@ -144,27 +144,27 @@ func TestSignersAreUpdatedAndCleared(t *testing.T) {
 	ctx := context.Background()
 	f.set(t, f.id, 1, "jane@example.com")
 	// A changed signer is written even at the stored version.
-	if err := f.s.SetOwners(ctx, f.id, 1, []string{"jane@example.com"}, map[string]string{"jane@example.com": "a.example.net"}); err != nil {
+	if err := f.s.SetOwners(ctx, f.id, 1, []string{"jane@example.com"}, map[string]string{"jane@example.com": "a.example.net"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	first := f.state(t, "jane@example.com").Signer
 	if len(first) == 0 {
 		t.Fatal("signer not recorded on a resend")
 	}
-	if err := f.s.SetOwners(ctx, f.id, 2, []string{"jane@example.com"}, map[string]string{"jane@example.com": "b.example.net"}); err != nil {
+	if err := f.s.SetOwners(ctx, f.id, 2, []string{"jane@example.com"}, map[string]string{"jane@example.com": "b.example.net"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := f.state(t, "jane@example.com").Signer; len(s) == 0 || bytes.Equal(s, first) {
 		t.Fatal("signer not replaced")
 	}
 	// The owner's own domain, or no entry, is no recorded signer.
-	if err := f.s.SetOwners(ctx, f.id, 3, []string{"jane@example.com"}, map[string]string{"jane@example.com": "example.com"}); err != nil {
+	if err := f.s.SetOwners(ctx, f.id, 3, []string{"jane@example.com"}, map[string]string{"jane@example.com": "example.com"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := f.state(t, "jane@example.com").Signer; s != nil {
 		t.Fatalf("own domain recorded as %x", s)
 	}
-	if err := f.s.SetOwners(ctx, f.id, 4, []string{"jane@example.com"}, map[string]string{"jane@example.com": "b.example.net"}); err != nil {
+	if err := f.s.SetOwners(ctx, f.id, 4, []string{"jane@example.com"}, map[string]string{"jane@example.com": "b.example.net"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	recorded := f.state(t, "jane@example.com").Signer
@@ -179,14 +179,14 @@ func TestSignersAreUpdatedAndCleared(t *testing.T) {
 	// A resend that changes nothing doesn't write, with or without the same signer.
 	before := bytes.Clone(f.blobs.objs[routing.ObjectKey])
 	f.set(t, f.id, 5, "jane@example.com", "bob@example.com")
-	if err := f.s.SetOwners(ctx, f.id, 5, []string{"jane@example.com", "bob@example.com"}, map[string]string{"jane@example.com": "b.example.net"}); err != nil {
+	if err := f.s.SetOwners(ctx, f.id, 5, []string{"jane@example.com", "bob@example.com"}, map[string]string{"jane@example.com": "b.example.net"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(before, f.blobs.objs[routing.ObjectKey]) {
 		t.Fatal("a resend that changes nothing rewrote routing data")
 	}
 	// A resend with a different owner list is still stale, signers or not.
-	if err := f.s.SetOwners(ctx, f.id, 5, []string{"jane@example.com"}, map[string]string{"jane@example.com": "c.example.net"}); !errors.Is(err, routing.ErrStaleVersion) {
+	if err := f.s.SetOwners(ctx, f.id, 5, []string{"jane@example.com"}, map[string]string{"jane@example.com": "c.example.net"}, nil); !errors.Is(err, routing.ErrStaleVersion) {
 		t.Fatalf("resend with another list: %v", err)
 	}
 	// Removing an owner drops their signer; adding them back starts with none.
@@ -215,7 +215,7 @@ func TestBadSignersChangeNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			before, _ := f.s.Snapshot(f.id)
-			err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com"}, signers)
+			err := f.s.SetOwners(context.Background(), f.id, 2, []string{"jane@example.com"}, signers, nil)
 			if !errors.Is(err, routing.ErrSigner) {
 				t.Fatalf("got %v, want ErrSigner", err)
 			}

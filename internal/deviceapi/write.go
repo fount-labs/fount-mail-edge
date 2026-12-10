@@ -135,6 +135,10 @@ type routingRequest struct {
 // isn't one of its owners, or a domain that isn't a lowercase domain.
 const errSigners = "signers must map owner addresses to lowercase domains"
 
+// errSenders is the coordinator routing write's answer to a sender that isn't
+// one of its owners.
+const errSenders = "senders must be owner addresses"
+
 // putRouting handles PUT /routing: the owner-change key (guard verified) writes
 // the versioned owner list. The edge keeps each owner as a keyed hash, plus a
 // sealed copy for owner mail (§4), and queues the M3 owner notices (§10).
@@ -152,13 +156,14 @@ func (a *API) putRouting() http.Handler {
 			writeErr(w, http.StatusBadRequest, "bad request body")
 			return
 		}
-		a.writeOwners(w, r, mailboxID, req)
+		a.writeOwners(w, r, mailboxID, req, nil)
 	})
 }
 
 // writeOwners checks and writes an owner list for PUT /routing and POST
-// /coordinator/routing, and answers the request.
-func (a *API) writeOwners(w http.ResponseWriter, r *http.Request, mailboxID []byte, req routingRequest) {
+// /coordinator/routing, and answers the request. senders, the owners that are
+// added senders, comes only from the coordinator; a device's write passes nil.
+func (a *API) writeOwners(w http.ResponseWriter, r *http.Request, mailboxID []byte, req routingRequest, senders []string) {
 	if req.Version == 0 {
 		writeErr(w, http.StatusBadRequest, "version must be >= 1")
 		return
@@ -183,10 +188,23 @@ func (a *API) writeOwners(w http.ResponseWriter, r *http.Request, mailboxID []by
 			return
 		}
 	}
-	err := a.mutator.SetOwners(r.Context(), mailboxID, req.Version, req.Owners, req.Signers)
+	if len(senders) > len(req.Owners) {
+		writeErr(w, http.StatusBadRequest, errSenders)
+		return
+	}
+	for _, s := range senders {
+		if strings.TrimSpace(s) == "" || !slices.ContainsFunc(req.Owners, func(o string) bool { return strings.EqualFold(strings.TrimSpace(o), strings.TrimSpace(s)) }) {
+			writeErr(w, http.StatusBadRequest, errSenders)
+			return
+		}
+	}
+	err := a.mutator.SetOwners(r.Context(), mailboxID, req.Version, req.Owners, req.Signers, senders)
 	switch {
 	case errors.Is(err, routing.ErrSigner):
 		writeErr(w, http.StatusBadRequest, errSigners)
+		return
+	case errors.Is(err, routing.ErrSender):
+		writeErr(w, http.StatusBadRequest, errSenders)
 		return
 	case errors.Is(err, routing.ErrStaleVersion):
 		writeErr(w, http.StatusConflict, "routing version did not advance")
