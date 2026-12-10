@@ -93,6 +93,25 @@ for it alongside the ECDSA one.
   the boot's name set (2 of Let's Encrypt's 5 a week), plus renewals.
 - *Later.* An `rsa` attested-key type has been requested from Tinfoil. If it ships, this key
   moves into `attested-keys`, the attestation names it directly, and the endorsement goes away.
+- *Failed handshakes.* A STARTTLS handshake that fails closes the connection with no reply,
+  and Tinfoil has no container logs, so mail-front keeps the latest 32 failures and plaintext
+  `530` refusals in memory (`internal/smtp/tlsevents.go`) and `GET /operator/status` publishes
+  them as `tls_events`, newest first (`edgectl status` prints them). In a split edge, front
+  pushes them to core over the link (`POST /link/tls-events`) after each new one and every 5
+  minutes; a restart of either side empties them. A `handshake_failed` event has the time (UTC,
+  seconds), Go's error, the HELO name, how long the handshake ran, the ClientHello as Go parsed
+  it (versions, suites, signature schemes, groups, point formats, SNI, ALPN, extension IDs, and
+  whether it offered extended_master_secret and renegotiation_info), which certificates were
+  loaded and which was picked (`cert_fallback`: none suited the client). With no ClientHello it
+  has `no_client_hello` and the first bytes in hex: 16 of a TLS record, 8 of anything else, so
+  plaintext shows its verb but not the address after it. A `plaintext_refused` event is the
+  first `MAIL`/`RCPT`/`DATA` a connection sent before TLS: the HELO name, `EHLO` or `HELO`,
+  and whether STARTTLS was advertised and attempted. *Privacy limits:* no IP address (the
+  PROXY source is never read into an event; socket addresses are cut from errors; an address
+  literal or bare IP as the HELO name or SNI is replaced), no envelope address, no message
+  content. The HELO name is kept: it's the sending server's hostname, and it's what tells
+  Microsoft's attempts apart. Each list holds at most 64 entries and each string 255 bytes
+  (the error 512). The route is unauthenticated, like the rest of the status answer.
 
 **What an approved release can do.** Anything holding the keyset can rewrite routing data,
 including the public key mail is sealed to, and test guessed addresses. It can't open mail

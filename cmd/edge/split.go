@@ -47,7 +47,7 @@ type listeners struct {
 
 // allListeners is the one-container edge: SMTP and ACME on the tunnelled ports
 // behind gateway mutual TLS, and the Device API over the attested TLS key.
-func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr, rsaMgr *certs.Manager, challenges *acme.Challenges, st smtp.Storer, rc smtp.RecipientChecker) (listeners, error) {
+func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr, rsaMgr *certs.Manager, challenges *acme.Challenges, st smtp.Storer, rc smtp.RecipientChecker, events *smtp.TLSEventLog) (listeners, error) {
 	apiSrv := deviceAPIServer(cfg.DeviceAPIAddr, api, k.DeviceAPITLSConfig())
 	acmeSrv := &http.Server{
 		Addr:              cfg.ACMEChallengeAddr,
@@ -63,6 +63,7 @@ func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr, r
 		Recipients: rc,
 		MaxBytes:   cfg.MaxMessageBytes,
 		RSACerts:   rsaMgr,
+		TLSEvents:  events,
 	})
 	smtpLn, err := tunnelListener(cfg.GatewayPins, k, cfg.SMTPAddr)
 	if err != nil {

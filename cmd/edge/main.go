@@ -213,6 +213,17 @@ func run(m mode) error {
 			return nil
 		})
 	}
+	// TLS events: mail-front's, which it pushes over the link, in a split edge, or
+	// this process's own SMTP server's in one container.
+	tlsEvents := smtp.NewTLSEventLog()
+	if h, ok := opHandler.(*operator.Handler); ok {
+		h.SetTLSEvents(func() []smtp.TLSEvent {
+			if linkSrv != nil {
+				return linkSrv.TLSEvents()
+			}
+			return tlsEvents.Events()
+		})
+	}
 	healthSrv := deviceAPIServer(cfg.HealthAddr, health(ready, opHandler, late), nil)
 	errc := make(chan error, 4)
 	go func() { errc <- ignoreClosed(healthSrv.ListenAndServe()) }()
@@ -307,7 +318,7 @@ func run(m mode) error {
 	if m == modeCore {
 		l, err = coreListeners(cfg, linkSrv, smtpStore, recipients)
 	} else {
-		l, err = allListeners(cfg, k, api, certMgr, rsaMgr, challenges, smtpStore, recipients)
+		l, err = allListeners(cfg, k, api, certMgr, rsaMgr, challenges, smtpStore, recipients, tlsEvents)
 	}
 	if err != nil {
 		return err

@@ -12,6 +12,8 @@
 //	POST /link/rsa/csr   front's RSA key's CSR for the same names, with mail-tls's
 //	                     endorsement of that key (rsaCSRRequest, "v": 1)
 //	GET  /link/rsa/cert  the chain core holds for the RSA key, the same way
+//	POST /link/tls-events  front's latest TLS events (smtp.TLSEvent), newest
+//	                       first, which replace what core held; for /operator/status
 //
 // Front and core ship in one image, so the two sides always speak the same
 // routes. The RSA routes are additive: readiness waits only on the mail-tls
@@ -54,6 +56,8 @@ import (
 const (
 	envelopeHeader = "Fount-Envelope"
 	maxSmallBody   = 64 << 10
+	maxEventsBody  = 1 << 20
+	maxTLSEvents   = 32
 )
 
 // ChallengePrefix is the only path, besides /, that front forwards from the
@@ -87,6 +91,8 @@ type Server struct {
 	rsa      *RSACSR
 	rsaReady chan struct{}
 	rsaCert  func() []byte
+
+	tlsEvents []smtp.TLSEvent
 }
 
 // RSACSR is front's RSA CSR as core took it, endorsement checked.
@@ -145,6 +151,28 @@ func (s *Server) RSAEndorsement() (spkiHash string, sig []byte, ok bool) {
 	return s.rsa.SPKIHash, s.rsa.Endorsement, true
 }
 
+// TLSEvents is what front last sent of its TLS events, newest first.
+func (s *Server) TLSEvents() []smtp.TLSEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.tlsEvents)
+}
+
+func (s *Server) takeTLSEvents(w http.ResponseWriter, r *http.Request) {
+	var events []smtp.TLSEvent
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxEventsBody)).Decode(&events); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if len(events) > maxTLSEvents {
+		events = events[:maxTLSEvents]
+	}
+	s.mu.Lock()
+	s.tlsEvents = events
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // CSR waits for front's CSR and returns it with the names it holds, which are
 // the names to order, and its public key.
 func (s *Server) CSR(ctx context.Context) ([]byte, []string, *ecdsa.PublicKey, error) {
@@ -181,6 +209,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.submitCSR(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/link/cert":
 		s.serveCert(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/link/tls-events":
+		s.takeTLSEvents(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/link/rsa/csr":
 		s.submitRSACSR(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/link/rsa/cert":
@@ -512,6 +542,20 @@ func (c *Client) SubmitRSACSR(ctx context.Context, der, endorsement []byte) erro
 		return err
 	}
 	resp, err := c.do(ctx, http.MethodPost, "/link/rsa/csr", bytes.NewReader(body), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return statusErr(resp)
+}
+
+// PushTLSEvents sends core front's TLS events, newest first, replacing what it held.
+func (c *Client) PushTLSEvents(ctx context.Context, events []smtp.TLSEvent) error {
+	body, err := json.Marshal(events)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, http.MethodPost, "/link/tls-events", bytes.NewReader(body), nil)
 	if err != nil {
 		return err
 	}
