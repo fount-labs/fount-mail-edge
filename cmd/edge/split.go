@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/tls"
 	"log"
 	"net"
@@ -47,7 +47,7 @@ type listeners struct {
 
 // allListeners is the one-container edge: SMTP and ACME on the tunnelled ports
 // behind gateway mutual TLS, and the Device API over the attested TLS key.
-func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr *certs.Manager, challenges *acme.Challenges, st smtp.Storer, rc smtp.RecipientChecker) (listeners, error) {
+func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr, rsaMgr *certs.Manager, challenges *acme.Challenges, st smtp.Storer, rc smtp.RecipientChecker) (listeners, error) {
 	apiSrv := deviceAPIServer(cfg.DeviceAPIAddr, api, k.DeviceAPITLSConfig())
 	acmeSrv := &http.Server{
 		Addr:              cfg.ACMEChallengeAddr,
@@ -62,6 +62,7 @@ func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr *c
 		Store:      st,
 		Recipients: rc,
 		MaxBytes:   cfg.MaxMessageBytes,
+		RSACerts:   rsaMgr,
 	})
 	smtpLn, err := tunnelListener(cfg.GatewayPins, k, cfg.SMTPAddr)
 	if err != nil {
@@ -133,7 +134,30 @@ func startCoreCertLoop(ctx context.Context, cfg *config.Config, mgr *certs.Manag
 		})
 }
 
-func coreCertCache(cfg *config.Config, pub *ecdsa.PublicKey) certs.Cache {
+// startCoreRSACertLoop is startCoreCertLoop for front's RSA CSR, which link has
+// checked carries mail-tls's endorsement. Like startRSACertLoop, it orders only
+// once the mail-tls chain is servable, and nothing waits on it.
+func startCoreRSACertLoop(ctx context.Context, cfg *config.Config, ecdsaMgr, mgr *certs.Manager, challenges *acme.Challenges, issuer *acme.Issuer, ls *link.Server) {
+	req, err := ls.RSACSR(ctx)
+	if err != nil {
+		return
+	}
+	log.Printf("edge: mail-front's RSA key spki(sha256)=%s, endorsed by mail-tls", req.SPKIHash)
+	if !waitServable(ctx, ecdsaMgr) {
+		return
+	}
+	log.Printf("edge: ACME via %s for %v, RSA CSR from mail-front", cfg.ACMEDirectory, req.Names)
+	certs.RunLoop(ctx, mgr, coreCertCache(cfg, req.Key), challenges.Reachable(), cfg.MailHostnames[0],
+		func(ctx context.Context, _ string) (*tls.Certificate, error) {
+			chain, err := issuer.IssueCSR(ctx, req.Names, req.CSR)
+			if err != nil {
+				return nil, err
+			}
+			return certs.ParseChain(chain)
+		})
+}
+
+func coreCertCache(cfg *config.Config, pub crypto.PublicKey) certs.Cache {
 	if cfg.Dev {
 		return nil
 	}

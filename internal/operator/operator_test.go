@@ -639,3 +639,24 @@ func TestStatusPublishesSendState(t *testing.T) {
 		t.Fatalf("after: %+v %v", got, err)
 	}
 }
+
+// The RSA key's endorsement is public: a verifier fetches it over the attested
+// channel and checks it against mail-tls from the attestation.
+func TestStatusPublishesRSAEndorsement(t *testing.T) {
+	f := newFixture(t)
+	var rsaTLS atomic.Pointer[RSATLS]
+	f.handler.SetRSATLS(rsaTLS.Load)
+	f.boot(StateNoObject)
+	c := &Client{HTTP: f.srv.Client(), Base: f.srv.URL}
+
+	got, err := c.Status(context.Background())
+	if err != nil || got.RSATLS != nil {
+		t.Fatalf("before front's RSA CSR: %+v %v", got, err)
+	}
+	want := RSATLS{SPKISHA256: strings.Repeat("ab", 32), Statement: "fount-mail-edge rsa-tls v1\n" + strings.Repeat("ab", 32), Endorsement: []byte{1, 2, 3}}
+	rsaTLS.Store(&want)
+	got, err = c.Status(context.Background())
+	if err != nil || got.RSATLS == nil || got.RSATLS.SPKISHA256 != want.SPKISHA256 || string(got.RSATLS.Endorsement) != string(want.Endorsement) || got.RSATLS.Statement != want.Statement {
+		t.Fatalf("after: %+v %v", got.RSATLS, err)
+	}
+}

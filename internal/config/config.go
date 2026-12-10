@@ -92,6 +92,7 @@ type Config struct {
 	BootDomain        string   // each boot's certificate adds one random name under this (acme.WithBootName); "" adds none
 	MailDomain        string   // recipient domain, e.g. @fountbox.com
 	AttestedKeyDir    string   // where the Tinfoil runtime writes per-boot attested keys
+	RSAKeyDir         string   // where the one-container edge keeps its per-boot RSA STARTTLS key (internal/rsatls)
 	SMTPAddr          string
 	DeviceAPIAddr     string
 	HealthAddr        string
@@ -180,6 +181,7 @@ func load(core bool) (*Config, error) {
 		BootDomain:        os.Getenv("BOOT_HOSTNAME_DOMAIN"),
 		MailDomain:        env("MAIL_DOMAIN", "@fountbox.com"),
 		AttestedKeyDir:    env("ATTESTED_KEY_DIR", "/run/tinfoil/keys"),
+		RSAKeyDir:         RSAKeyDir(),
 		SMTPAddr:          env("SMTP_ADDR", ":2525"),
 		DeviceAPIAddr:     env("DEVICE_API_ADDR", ":8443"),
 		HealthAddr:        HealthAddr(),

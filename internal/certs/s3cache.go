@@ -2,7 +2,8 @@ package certs
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
+	"crypto/rsa"
 	"crypto/tls"
 	"errors"
 	"time"
@@ -21,34 +22,47 @@ type Blobs interface {
 // within a boot reloads it instead of re-running ACME and burning the Let's
 // Encrypt rate limit (design §6).
 //
-// It stores only the chain, never a private key: the serving key is the per-boot
-// attested mail-tls key, held in the enclave and never written to egress. On
-// Load the cached chain is paired with that key, and a chain whose leaf was
-// issued for a different key — a stale chain left in S3 by a previous boot — is
-// reported as a miss, so the edge issues a fresh certificate and overwrites it.
-// That also means one object per host, overwritten each boot, with no buildup.
+// It stores only the chain, never a private key: the serving keys are the
+// per-boot attested mail-tls key and mail-front's per-boot RSA key, neither of
+// which is ever written to egress. On Load the cached chain is paired with the
+// cache's key, and a chain whose leaf was issued for a different key — a stale
+// chain left in S3 by a previous boot, or the other key's chain — is reported as
+// a miss, so the edge issues a fresh certificate and overwrites it. Each key type
+// has its own object per host (objectKey), overwritten each boot, with no buildup.
 type S3Cache struct {
 	blobs   Blobs
-	pub     *ecdsa.PublicKey  // the attested TLS key the serving cert is bound to
-	key     *ecdsa.PrivateKey // its private half, or nil where it lives in another container
+	pub     crypto.PublicKey // the key the serving cert is bound to
+	key     crypto.Signer    // its private half, or nil where it lives in another container
 	timeout time.Duration
 }
 
-// NewS3Cache builds the cache over blobs, binding cached certs to the attested
-// TLS key.
-func NewS3Cache(blobs Blobs, key *ecdsa.PrivateKey) *S3Cache {
-	return &S3Cache{blobs: blobs, pub: &key.PublicKey, key: key, timeout: 15 * time.Second}
+// NewS3Cache builds the cache over blobs, binding cached certs to key.
+func NewS3Cache(blobs Blobs, key crypto.Signer) *S3Cache {
+	return &S3Cache{blobs: blobs, pub: key.Public(), key: key, timeout: 15 * time.Second}
 }
 
 // NewS3ChainCache is NewS3Cache for mail-core, which holds only the public half
-// of the TLS key, from mail-front's CSR. Loaded certificates carry no private key.
-func NewS3ChainCache(blobs Blobs, pub *ecdsa.PublicKey) *S3Cache {
+// of the key, from mail-front's CSR. Loaded certificates carry no private key.
+func NewS3ChainCache(blobs Blobs, pub crypto.PublicKey) *S3Cache {
 	return &S3Cache{blobs: blobs, pub: pub, timeout: 15 * time.Second}
 }
 
-func (c *S3Cache) objectKey(host string) string { return "edge/certs/" + host + ".pem" }
+// objectKey keeps the mail-tls chain where it always was, and the RSA chain
+// beside it, so neither overwrites the other.
+func (c *S3Cache) objectKey(host string) string {
+	return "edge/certs/" + host + keySuffix(c.pub) + ".pem"
+}
 
-// Load returns the cached certificate for host paired with the attested key, or
+// keySuffix names a key's type in cache paths: none for ECDSA (mail-tls), ".rsa"
+// for RSA.
+func keySuffix(pub crypto.PublicKey) string {
+	if _, ok := pub.(*rsa.PublicKey); ok {
+		return ".rsa"
+	}
+	return ""
+}
+
+// Load returns the cached certificate for host paired with the cache's key, or
 // a miss. An absent object, an unreadable chain, and a chain whose leaf doesn't
 // match the current key are all misses, which the edge answers by issuing. A failed
 // fetch is an error, because the certificate may well be there.
@@ -66,9 +80,8 @@ func (c *S3Cache) Load(host string) (*tls.Certificate, bool, error) {
 	if err != nil {
 		return nil, false, nil
 	}
-	leafKey, ok := leaf.PublicKey.(*ecdsa.PublicKey)
-	if !ok || !leafKey.Equal(c.pub) {
-		return nil, false, nil // a prior boot's chain; this boot holds a different key
+	if !SameKey(leaf.PublicKey, c.pub) {
+		return nil, false, nil // a prior boot's chain, or another key's; this boot holds a different key
 	}
 	cert := &tls.Certificate{Certificate: chain, Leaf: leaf}
 	if c.key != nil {
@@ -77,8 +90,14 @@ func (c *S3Cache) Load(host string) (*tls.Certificate, bool, error) {
 	return cert, true, nil
 }
 
+// SameKey reports whether a and b are the same public key, of any type.
+func SameKey(a, b crypto.PublicKey) bool {
+	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && b != nil && eq.Equal(b)
+}
+
 // Store writes the certificate chain (no key) for host, overwriting any prior
-// boot's chain.
+// boot's chain for the same key type.
 func (c *S3Cache) Store(host string, cert *tls.Certificate) error {
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()

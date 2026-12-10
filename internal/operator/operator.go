@@ -70,6 +70,19 @@ type StatusResponse struct {
 	Send string `json:"send,omitempty"`
 	// SendKeysetCommitment is the held send keyset's, absent if it has none.
 	SendKeysetCommitment string `json:"send_keyset_commitment,omitempty"`
+	// RSATLS is mail-front's RSA STARTTLS key and mail-tls's endorsement of it
+	// (internal/rsatls). Absent until the edge has the key.
+	RSATLS *RSATLS `json:"rsa_tls,omitempty"`
+}
+
+// RSATLS lets a verifier tie the RSA certificate the edge serves to the attested
+// mail-tls key: Endorsement is mail-tls's ECDSA P-256 SHA-256 signature (ASN.1
+// DER) over Statement, and SPKISHA256 is the hex SHA-256 of the RSA key's SPKI,
+// which the served RSA leaf must match.
+type RSATLS struct {
+	SPKISHA256  string `json:"spki_sha256"`
+	Statement   string `json:"statement"`
+	Endorsement []byte `json:"endorsement"` // base64 in JSON
 }
 
 // Handler serves the operator routes on the edge's shim listener.
@@ -78,6 +91,7 @@ type Handler struct {
 	routing     *Routing
 	acmeAccount func() string
 	send        func() (state, commitment string)
+	rsaTLS      func() *RSATLS
 	now         func() time.Time
 
 	mu     sync.Mutex
@@ -96,6 +110,10 @@ func (h *Handler) SetACMEAccount(f func() string) { h.acmeAccount = f }
 // before serving.
 func (h *Handler) SetSend(f func() (state, commitment string)) { h.send = f }
 
+// SetRSATLS names where /operator/status reads the RSA key's endorsement from.
+// Call it before serving.
+func (h *Handler) SetRSATLS(f func() *RSATLS) { h.rsaTLS = f }
+
 func (h *Handler) status(w http.ResponseWriter) {
 	out := StatusResponse{Routing: h.routing.State()}
 	if h.acmeAccount != nil {
@@ -103,6 +121,9 @@ func (h *Handler) status(w http.ResponseWriter) {
 	}
 	if h.send != nil {
 		out.Send, out.SendKeysetCommitment = h.send()
+	}
+	if h.rsaTLS != nil {
+		out.RSATLS = h.rsaTLS()
 	}
 	writeJSON(w, http.StatusOK, out)
 }

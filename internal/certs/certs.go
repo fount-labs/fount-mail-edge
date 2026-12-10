@@ -26,13 +26,21 @@ import (
 	"time"
 )
 
+// Manager holds one key's serving certificate. The mail-tls certificate and
+// mail-front's RSA certificate each have their own.
 type Manager struct {
+	label string // in logs: "" for mail-tls, "rsa " for the RSA certificate
+
 	mu   sync.RWMutex
 	cert *tls.Certificate
 	leaf *x509.Certificate
 }
 
 func NewManager() *Manager { return &Manager{} }
+
+// NewRSAManager is the Manager for mail-front's RSA certificate. Only its logs
+// differ.
+func NewRSAManager() *Manager { return &Manager{label: "rsa "} }
 
 // Current returns the serving certificate and whether it can be served. SMTP must
 // answer 421 and /ready must report not-ready while ok is false, which includes the
@@ -47,7 +55,7 @@ func (m *Manager) Current() (*tls.Certificate, bool) {
 func (m *Manager) Set(cert *tls.Certificate) {
 	leaf, err := leafOf(cert)
 	if err != nil {
-		log.Printf("certs: installed certificate won't parse: %v", err)
+		log.Printf("certs: installed %scertificate won't parse: %v", m.label, err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -108,7 +116,7 @@ const expiryMargin = time.Hour
 // RunLoop drives certificate acquisition and renewal into m until ctx is cancelled.
 func RunLoop(ctx context.Context, m *Manager, cache Cache, reachable <-chan struct{}, host string, issue IssueFunc) {
 	if cert := loadCached(ctx, cache, host); cert != nil {
-		log.Printf("certs: loaded cached certificate for %s", host)
+		log.Printf("certs: loaded cached %scertificate for %s", m.label, host)
 		m.Set(cert)
 	} else {
 		select {
@@ -129,7 +137,7 @@ func RunLoop(ctx context.Context, m *Manager, cache Cache, reachable <-chan stru
 		cert, err := issue(ctx, host)
 		if err != nil {
 			failures++
-			log.Printf("certs: issuance attempt %d failed: %v", failures, err)
+			log.Printf("certs: %sissuance attempt %d failed: %v", m.label, failures, err)
 			if !sleep(ctx, backoff(failures, err)) {
 				return
 			}
@@ -139,10 +147,10 @@ func RunLoop(ctx context.Context, m *Manager, cache Cache, reachable <-chan stru
 		m.Set(cert)
 		if cache != nil {
 			if err := cache.Store(host, cert); err != nil {
-				log.Printf("certs: cache store failed (non-fatal): %v", err)
+				log.Printf("certs: %scache store failed (non-fatal): %v", m.label, err)
 			}
 		}
-		log.Printf("certs: certificate installed for %s", host)
+		log.Printf("certs: %scertificate installed for %s", m.label, host)
 		if !sleep(ctx, renewGap) {
 			return
 		}

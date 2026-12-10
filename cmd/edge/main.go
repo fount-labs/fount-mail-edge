@@ -27,7 +27,9 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -143,6 +145,7 @@ func run(m mode) error {
 	// The health listener comes first, so the container stays healthy while it
 	// waits for a vault or an operator. /ready stays 503 until the certificate loads.
 	certMgr := certs.NewManager()
+	rsaMgr := certs.NewRSAManager()
 	ops := operator.NewRouting()
 	var opHandler http.Handler
 	if !cfg.Dev {
@@ -183,7 +186,32 @@ func run(m mode) error {
 			}
 			return nil
 		})
+		linkSrv.SetRSACert(func() []byte {
+			if c, ok := rsaMgr.Current(); ok {
+				return certs.ChainPEM(c)
+			}
+			return nil
+		})
 		ready = frontReady{certMgr, linkSrv}
+	}
+	// The RSA STARTTLS key: mail-front's in a split edge, which core learns from its
+	// CSR, or this process's own in one container.
+	var rsaTLS *rsaKey
+	if m == modeAll {
+		rsaTLS = loadRSA(cfg.RSAKeyDir, k.TLS)
+	}
+	if h, ok := opHandler.(*operator.Handler); ok {
+		h.SetRSATLS(func() *operator.RSATLS {
+			if rsaTLS != nil {
+				return rsaTLS.status()
+			}
+			if linkSrv != nil {
+				if spki, sig, ok := linkSrv.RSAEndorsement(); ok {
+					return (&rsaKey{spki: spki, endorsement: sig}).status()
+				}
+			}
+			return nil
+		})
 	}
 	healthSrv := deviceAPIServer(cfg.HealthAddr, health(ready, opHandler, late), nil)
 	errc := make(chan error, 4)
@@ -279,7 +307,7 @@ func run(m mode) error {
 	if m == modeCore {
 		l, err = coreListeners(cfg, linkSrv, smtpStore, recipients)
 	} else {
-		l, err = allListeners(cfg, k, api, certMgr, challenges, smtpStore, recipients)
+		l, err = allListeners(cfg, k, api, certMgr, rsaMgr, challenges, smtpStore, recipients)
 	}
 	if err != nil {
 		return err
@@ -305,8 +333,12 @@ func run(m mode) error {
 		go registerAccount(ctx, i, accountRetries)
 		if m == modeCore {
 			go startCoreCertLoop(ctx, cfg, certMgr, challenges, i, linkSrv)
+			go startCoreRSACertLoop(ctx, cfg, certMgr, rsaMgr, challenges, i, linkSrv)
 		} else {
 			go startCertLoop(ctx, cfg, k, certMgr, challenges, i)
+			if rsaTLS != nil {
+				go startRSACertLoop(ctx, cfg, rsaTLS.key, certMgr, rsaMgr, challenges, i)
+			}
 		}
 	}
 	go startRetentionSweep(ctx, st, sentRecords)
@@ -521,9 +553,9 @@ func newBlobs(cfg *config.Config, endpoint string) (*s3.Client, error) {
 // reloads the cert instead of re-running ACME, §6), a local disk cache when
 // CertCacheDir is set for development, or none. The cache is only consulted once
 // ACME is live, so a dev boot with a placeholder account key never reaches it.
-func certCache(cfg *config.Config, k *keys.Keys) certs.Cache {
+func certCache(cfg *config.Config, key crypto.Signer) certs.Cache {
 	if cfg.CertCacheDir != "" {
-		return certs.NewDiskCache(cfg.CertCacheDir)
+		return certs.NewDiskCache(cfg.CertCacheDir).For(key.Public())
 	}
 	if cfg.Dev {
 		return nil
@@ -533,7 +565,7 @@ func certCache(cfg *config.Config, k *keys.Keys) certs.Cache {
 		log.Printf("edge: certificate cache disabled (%v); a crash loop may re-run ACME", err)
 		return nil
 	}
-	return certs.NewS3Cache(blobs, k.TLS)
+	return certs.NewS3Cache(blobs, key)
 }
 
 // accountRetries are the waits between tries at the ACME account; the last repeats.
@@ -564,7 +596,7 @@ func registerAccount(ctx context.Context, issuer *acme.Issuer, retries []time.Du
 // placeholder account key) it never runs, and the edge serves 421 forever, which is
 // correct for a dev boot with no CA.
 func startCertLoop(ctx context.Context, cfg *config.Config, k *keys.Keys, mgr *certs.Manager, challenges *acme.Challenges, issuer *acme.Issuer) {
-	cache := certCache(cfg, k)
+	cache := certCache(cfg, k.TLS)
 	names := acme.WithBootName(cfg.MailHostnames, cfg.BootDomain)
 	log.Printf("edge: ACME via %s for %v", cfg.ACMEDirectory, names)
 	certs.RunLoop(ctx, mgr, cache, challenges.Reachable(), cfg.MailHostnames[0],
@@ -572,6 +604,36 @@ func startCertLoop(ctx context.Context, cfg *config.Config, k *keys.Keys, mgr *c
 			return issuer.Issue(ctx, names, k.TLS)
 		})
 }
+
+// startRSACertLoop is startCertLoop for the RSA key. It orders only once the
+// mail-tls certificate is servable, so that order always goes first and the
+// edge's readiness never waits on this one; a failure here leaves SMTP serving
+// mail-tls's certificate alone, and retries with the same backoff.
+func startRSACertLoop(ctx context.Context, cfg *config.Config, key *rsa.PrivateKey, ecdsaMgr, mgr *certs.Manager, challenges *acme.Challenges, issuer *acme.Issuer) {
+	if !waitServable(ctx, ecdsaMgr) {
+		return
+	}
+	names := acme.WithBootName(cfg.MailHostnames, cfg.BootDomain)
+	log.Printf("edge: ACME via %s for %v, RSA key", cfg.ACMEDirectory, names)
+	certs.RunLoop(ctx, mgr, certCache(cfg, key), challenges.Reachable(), cfg.MailHostnames[0],
+		func(ctx context.Context, _ string) (*tls.Certificate, error) {
+			return issuer.Issue(ctx, names, key)
+		})
+}
+
+// waitServable waits until mgr has a servable certificate, or ctx ends.
+func waitServable(ctx context.Context, mgr *certs.Manager) bool {
+	for {
+		if _, ok := mgr.Current(); ok {
+			return true
+		}
+		if !wait(ctx, servablePoll) {
+			return false
+		}
+	}
+}
+
+var servablePoll = 5 * time.Second
 
 // startRetentionSweep runs the §6 retention sweep once at startup and then daily,
 // expiring unfetched mail past the hold and writing a signed expiry record for

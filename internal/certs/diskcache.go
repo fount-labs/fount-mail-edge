@@ -1,6 +1,7 @@
 package certs
 
 import (
+	"crypto"
 	"crypto/tls"
 	"os"
 	"path/filepath"
@@ -11,12 +12,18 @@ import (
 // the enclave's root is read-only and tmpfs doesn't survive a boot, so
 // production backs Cache with S3Cache instead (chain only, paired with the
 // attested key on load).
-type DiskCache struct{ dir string }
+type DiskCache struct{ dir, suffix string }
 
 func NewDiskCache(dir string) *DiskCache { return &DiskCache{dir: dir} }
 
+// For is the cache for pub's key type, kept apart from the other's files as
+// S3Cache keeps its objects apart.
+func (d *DiskCache) For(pub crypto.PublicKey) *DiskCache {
+	return &DiskCache{dir: d.dir, suffix: keySuffix(pub)}
+}
+
 func (d *DiskCache) paths(host string) (cert, key string) {
-	return filepath.Join(d.dir, host+".cert.pem"), filepath.Join(d.dir, host+".key.pem")
+	return filepath.Join(d.dir, host+d.suffix+".cert.pem"), filepath.Join(d.dir, host+d.suffix+".key.pem")
 }
 
 func (d *DiskCache) Load(host string) (*tls.Certificate, bool, error) {

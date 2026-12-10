@@ -9,6 +9,13 @@
 //	                 423 an owner's mail to a paused agent
 //	POST /link/csr   front's CSR for the mail hostnames, signed by mail-tls
 //	GET  /link/cert  the chain core holds for that key; ?have= is front's leaf hash
+//	POST /link/rsa/csr   front's RSA key's CSR for the same names, with mail-tls's
+//	                     endorsement of that key (rsaCSRRequest, "v": 1)
+//	GET  /link/rsa/cert  the chain core holds for the RSA key, the same way
+//
+// Front and core ship in one image, so the two sides always speak the same
+// routes. The RSA routes are additive: readiness waits only on the mail-tls
+// chain, and front serves that alone until the RSA chain arrives.
 //
 // Anything else on the listener is the ACME HTTP-01 responder, which front
 // forwards to from the tunnelled challenge port. Front forwards only GETs of /
@@ -23,6 +30,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -38,6 +46,7 @@ import (
 	"sync/atomic"
 
 	"github.com/fount-labs/fount-mail-edge/internal/acme"
+	"github.com/fount-labs/fount-mail-edge/internal/rsatls"
 	"github.com/fount-labs/fount-mail-edge/internal/smtp"
 	"github.com/fount-labs/fount-mail-edge/internal/store"
 )
@@ -74,13 +83,26 @@ type Server struct {
 	csrReady chan struct{}
 	cert     func() []byte // the chain core holds, or nil
 	frontHas string
+
+	rsa      *RSACSR
+	rsaReady chan struct{}
+	rsaCert  func() []byte
+}
+
+// RSACSR is front's RSA CSR as core took it, endorsement checked.
+type RSACSR struct {
+	CSR         []byte   // DER
+	Names       []string // the same names as the mail-tls CSR
+	Key         *rsa.PublicKey
+	SPKIHash    string // hex SHA-256 of the key's SPKI, what mail-tls signed
+	Endorsement []byte // mail-tls's ECDSA signature over rsatls.Statement(SPKIHash)
 }
 
 // NewServer serves hostnames' CSRs and certificates, messages up to maxBytes, and
 // the ACME responder for everything off /link/. With a bootDomain, a CSR must also
 // name one boot name under it (acme.WithBootName).
 func NewServer(hostnames []string, bootDomain string, maxBytes int64, challenges http.Handler) *Server {
-	return &Server{hostnames: slices.Clone(hostnames), bootDomain: bootDomain, maxBytes: maxBytes, challenges: challenges, csrReady: make(chan struct{})}
+	return &Server{hostnames: slices.Clone(hostnames), bootDomain: bootDomain, maxBytes: maxBytes, challenges: challenges, csrReady: make(chan struct{}), rsaReady: make(chan struct{})}
 }
 
 // SetMail starts or, with nil, stops serving RCPT and messages.
@@ -91,6 +113,36 @@ func (s *Server) SetCert(chain func() []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cert = chain
+}
+
+// SetRSACert tells the server where to read the current RSA chain.
+func (s *Server) SetRSACert(chain func() []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rsaCert = chain
+}
+
+// RSACSR waits for front's RSA CSR.
+func (s *Server) RSACSR(ctx context.Context) (*RSACSR, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.rsaReady:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rsa, nil
+}
+
+// RSAEndorsement is the RSA key core took and mail-tls's endorsement of it, for
+// /operator/status. ok is false until front has sent it.
+func (s *Server) RSAEndorsement() (spkiHash string, sig []byte, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rsa == nil {
+		return "", nil, false
+	}
+	return s.rsa.SPKIHash, s.rsa.Endorsement, true
 }
 
 // CSR waits for front's CSR and returns it with the names it holds, which are
@@ -129,6 +181,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.submitCSR(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/link/cert":
 		s.serveCert(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/link/rsa/csr":
+		s.submitRSACSR(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/link/rsa/cert":
+		s.mu.Lock()
+		chain := s.rsaCert
+		s.mu.Unlock()
+		serveChain(w, chain)
 	case strings.HasPrefix(r.URL.Path, "/link/"):
 		http.NotFound(w, r)
 	case s.challenges != nil:
@@ -244,6 +303,10 @@ func (s *Server) serveCert(w http.ResponseWriter, r *http.Request) {
 	}
 	chain := s.cert
 	s.mu.Unlock()
+	serveChain(w, chain)
+}
+
+func serveChain(w http.ResponseWriter, chain func() []byte) {
 	var pemBytes []byte
 	if chain != nil {
 		pemBytes = chain()
@@ -254,6 +317,87 @@ func (s *Server) serveCert(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-pem-file")
 	_, _ = w.Write(pemBytes)
+}
+
+// rsaCSRVersion is the only rsaCSRRequest form core takes.
+const rsaCSRVersion = 1
+
+// rsaCSRRequest is POST /link/rsa/csr's body.
+type rsaCSRRequest struct {
+	V           int    `json:"v"`
+	CSR         []byte `json:"csr"`         // DER
+	Endorsement []byte `json:"endorsement"` // rsatls.Endorse's signature
+}
+
+func (s *Server) submitRSACSR(w http.ResponseWriter, r *http.Request) {
+	var req rsaCSRRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if req.V != rsaCSRVersion {
+		http.Error(w, fmt.Sprintf("RSA CSR version %d, want %d", req.V, rsaCSRVersion), http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.csrKey == nil {
+		// The endorsement is checked against mail-tls, which core learns from the
+		// mail-tls CSR, so that comes first.
+		http.Error(w, "send the mail-tls CSR first", http.StatusTooEarly)
+		return
+	}
+	got, err := CheckRSACSR(req.CSR, req.Endorsement, s.csrKey, s.csrNames)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if s.rsa != nil {
+		// A front restart within a boot reloads the same RSA key.
+		if !s.rsa.Key.Equal(got.Key) {
+			http.Error(w, "this boot already has an RSA CSR for another key", http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.rsa = got
+	close(s.rsaReady)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// CheckRSACSR accepts an RSA CSR only for exactly names (the mail-tls CSR's, boot
+// name included), over an RSA key of rsatls.Bits, with a valid signature, and
+// with mail-tls's endorsement of that key.
+func CheckRSACSR(der, endorsement []byte, tlsKey *ecdsa.PublicKey, names []string) (*RSACSR, error) {
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return nil, fmt.Errorf("parsing RSA CSR: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("RSA CSR signature: %w", err)
+	}
+	key, ok := csr.PublicKey.(*rsa.PublicKey)
+	if !ok || key.N.BitLen() != rsatls.Bits {
+		return nil, fmt.Errorf("RSA CSR key isn't RSA-%d", rsatls.Bits)
+	}
+	if len(csr.IPAddresses)+len(csr.EmailAddresses)+len(csr.URIs) > 0 {
+		return nil, errors.New("RSA CSR names something other than the mail hostnames")
+	}
+	got, want := slices.Clone(csr.DNSNames), slices.Clone(names)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		return nil, fmt.Errorf("RSA CSR names %v, want the mail-tls CSR's %v", csr.DNSNames, names)
+	}
+	spki, err := rsatls.SPKIHash(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := rsatls.Verify(tlsKey, spki, endorsement); err != nil {
+		return nil, err
+	}
+	return &RSACSR{CSR: der, Names: slices.Clone(csr.DNSNames), Key: key, SPKIHash: spki, Endorsement: slices.Clone(endorsement)}, nil
 }
 
 // CheckCSR accepts a CSR only for exactly the mail hostnames, plus one boot name
@@ -361,10 +505,32 @@ func (c *Client) SubmitCSR(ctx context.Context, der []byte) error {
 	return statusErr(resp)
 }
 
+// SubmitRSACSR hands core the RSA key's CSR and mail-tls's endorsement of the key.
+func (c *Client) SubmitRSACSR(ctx context.Context, der, endorsement []byte) error {
+	body, err := json.Marshal(rsaCSRRequest{V: rsaCSRVersion, CSR: der, Endorsement: endorsement})
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, http.MethodPost, "/link/rsa/csr", bytes.NewReader(body), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return statusErr(resp)
+}
+
+// RSACert is Cert for the RSA chain.
+func (c *Client) RSACert(ctx context.Context, have string) ([]byte, bool, error) {
+	return c.chain(ctx, "/link/rsa/cert", have)
+}
+
 // Cert fetches core's chain, telling core which leaf front already has. ok is
 // false when core has none yet.
 func (c *Client) Cert(ctx context.Context, have string) (pemBytes []byte, ok bool, err error) {
-	path := "/link/cert"
+	return c.chain(ctx, "/link/cert", have)
+}
+
+func (c *Client) chain(ctx context.Context, path, have string) (pemBytes []byte, ok bool, err error) {
 	if have != "" {
 		path += "?have=" + have
 	}

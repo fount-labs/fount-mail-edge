@@ -17,6 +17,7 @@ type Front struct {
 	BootDomain        string
 	MailDomain        string
 	AttestedKeyDir    string
+	RSAKeyDir         string // where mail-front keeps its per-boot RSA STARTTLS key (internal/rsatls)
 	SMTPAddr          string
 	DeviceAPIAddr     string
 	HealthAddr        string
@@ -60,6 +61,7 @@ func LoadFront() (*Front, error) {
 		BootDomain:        os.Getenv("BOOT_HOSTNAME_DOMAIN"),
 		MailDomain:        env("MAIL_DOMAIN", "@fountbox.com"),
 		AttestedKeyDir:    env("ATTESTED_KEY_DIR", "/run/tinfoil/keys"),
+		RSAKeyDir:         RSAKeyDir(),
 		SMTPAddr:          env("SMTP_ADDR", ":2525"),
 		DeviceAPIAddr:     env("DEVICE_API_ADDR", ":8443"),
 		HealthAddr:        HealthAddr(),
@@ -96,6 +98,11 @@ func LoadFront() (*Front, error) {
 	}
 	return f, nil
 }
+
+// RSAKeyDir is where the edge keeps its per-boot RSA STARTTLS key: an in-memory
+// volume only mail-front mounts (tinfoil-config.yml), so a restart within a boot
+// finds the key and a new boot doesn't.
+func RSAKeyDir() string { return env("RSA_TLS_KEY_DIR", "/run/fount") }
 
 // LinkAddr is where mail-core listens for mail-front in a split edge.
 func LinkAddr() string { return env("LINK_ADDR", ":7025") }
