@@ -49,11 +49,50 @@ shows per-mailbox grouping, near-exact sizes, message counts, and receive times.
 | Key | Where it comes from | Who can get it |
 |---|---|---|
 | TLS, message signing, transfer | Made inside the enclave each boot. The public halves are in the attestation | Nobody outside the enclave |
+| RSA STARTTLS key | Made by mail-front at its first start in each boot. `mail-tls` endorses it | Nobody outside mail-front |
 | ACME account, address MAC, routing data, S3 credentials | A vault, after it verifies this release | A vault, and any approved release of this repo |
 | Address decryption keys | Made on the user's device | Only that device |
 
 No edge key can decrypt stored mail. The edge accepts only the keyset that `KEYSET_COMMITMENT`
 in `tinfoil-config.yml` names, and there's no fallback to a Tinfoil-managed secret.
+
+**The RSA STARTTLS key.** Microsoft 365 and Outlook.com send over TLS 1.2 with ECDHE_RSA
+suites only, so they can't complete a handshake with the ECDSA `mail-tls` certificate.
+Exchange Online then falls back to plaintext, which the edge refuses with `530`, so every
+Microsoft sender bounced. Tinfoil's attested keys come in ecdsa-p256, ed25519 and x25519 only,
+so mail-front makes an RSA-3072 key itself (`internal/rsatls`) and serves a second certificate
+for it alongside the ECDSA one.
+
+- *Lifetime.* One key per boot, like the attested keys. Front generates it at its first start
+  in a boot and writes it 0600 to `/run/fount`, an in-memory volume only mail-front mounts
+  (`tinfoil-config.yml`). A restart of front within the boot reuses it; a new boot starts with
+  an empty volume and makes a new one. It is never written anywhere persistent, never cached
+  in S3 (only the public chain is), and never leaves mail-front.
+- *Endorsement.* The attestation doesn't name this key, so `mail-tls` signs for it: ECDSA
+  P-256 with SHA-256, ASN.1 DER, over the statement
+  `"fount-mail-edge rsa-tls v1\n" + hex(sha256(SPKI DER))`, the hash in lowercase hex. Core
+  checks the endorsement against the `mail-tls` CSR's key before it orders the RSA certificate.
+- *Verifying it.* Tinfoil has no container logs (front also logs `edge: rsa TLS
+  spki(sha256)=… endorsement=…`), so the edge publishes the endorsement on `GET
+  /operator/status` as `rsa_tls`: `spki_sha256`, `statement` and `endorsement` (base64). A
+  verifier:
+  1. Takes `mail-tls`'s public key from the verified attestation (`crypto_material`, id
+     `mail-tls`), and fetches `/operator/status` over the attested channel (`tinfoil http get
+     … --enclave …`, as for `acme_account`).
+  2. Checks the signature: write `statement` to a file byte for byte (one newline, no
+     trailing newline), base64-decode `endorsement`, and run `openssl dgst -sha256 -verify
+     mail-tls.pub.pem -signature endorsement.der statement.txt`; or call `rsatls.Verify`.
+  3. Checks the served certificate: `openssl s_client -connect mx1.fountbox.com:25 -starttls
+     smtp -tls1_2 -cipher ECDHE-RSA-AES256-GCM-SHA384 </dev/null | openssl x509 -pubkey
+     -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256` must print
+     `spki_sha256`.
+- *Certificates.* Core orders the RSA certificate for the same names, the boot name included,
+  from front's second CSR, only after the ECDSA certificate is servable. Readiness waits on the
+  ECDSA certificate alone: until the RSA one arrives, or if its order fails (retried with the
+  same backoff), SMTP serves ECDSA alone, as it did before. That is one more order per boot for
+  the boot's name set (2 of Let's Encrypt's 5 a week), plus renewals.
+- *Later.* An `rsa` attested-key type has been requested from Tinfoil. If it ships, this key
+  moves into `attested-keys`, the attestation names it directly, and the endorsement goes away.
 
 **What an approved release can do.** Anything holding the keyset can rewrite routing data,
 including the public key mail is sealed to, and test guessed addresses. It can't open mail
@@ -61,7 +100,10 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
 
 ## §6 The edge
 
-- STARTTLS is mandatory, and the key is the attested TLS key.
+- STARTTLS is mandatory. The key is the attested TLS key, or, for a sender that can't take
+  ECDSA (Microsoft 365), mail-front's RSA key, which the attested TLS key endorses (§5). Go
+  picks per ClientHello and prefers ECDSA; the Device API and the gateway tunnels stay on the
+  attested key alone.
 - Unknown recipients are rejected during SMTP, with no catch-all.
 - `<address>+<tag>@` is accepted and stored as mail for `<address>@`, with the tagged recipient
   kept in the sealed envelope. The tag is a thread's reply token, which the broker checks; the

@@ -300,7 +300,7 @@ func newTestCA(t *testing.T) *testCA {
 	return &testCA{key: key, cert: cert}
 }
 
-func (ca *testCA) chainFor(t *testing.T, pub *ecdsa.PublicKey, hosts []string) []byte {
+func (ca *testCA) chainFor(t *testing.T, pub any, hosts []string) []byte {
 	t.Helper()
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), DNSNames: hosts, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, pub, ca.key)

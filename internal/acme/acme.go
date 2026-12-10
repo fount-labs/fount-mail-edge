@@ -10,6 +10,8 @@
 //     certificate for the mail hostname on its own. AccountURL publishes the URL.
 //   - The *certificate* key is the per-boot attested `mail-tls` key. Its public
 //     half is in the attestation, so the issued cert provably binds the enclave.
+//     A second certificate, for the same names, is issued for mail-front's RSA
+//     key (internal/rsatls), which mail-tls endorses.
 //
 // The HTTP-01 challenge is served on the ACME port, which the gateway forwards
 // from public port 80. This is a direct port of the flow proven live on
@@ -25,6 +27,7 @@ package acme
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
@@ -124,9 +127,10 @@ func NewIssuer(accountKeyPEM []byte, directory string, ch *Challenges) (*Issuer,
 }
 
 // Issue runs one order covering every hostname and returns a tls.Certificate
-// backed by certKey (the attested mail-tls key). Each name is validated, so every
-// gateway must be up for the order to pass.
-func (i *Issuer) Issue(ctx context.Context, hostnames []string, certKey *ecdsa.PrivateKey) (*tls.Certificate, error) {
+// backed by certKey: the attested mail-tls key, or mail-front's RSA key
+// (internal/rsatls). The account key stays ECDSA either way. Each name is
+// validated, so every gateway must be up for the order to pass.
+func (i *Issuer) Issue(ctx context.Context, hostnames []string, certKey crypto.Signer) (*tls.Certificate, error) {
 	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		DNSNames: hostnames,
 	}, certKey)
@@ -459,7 +463,7 @@ func parseECKey(pemBytes []byte) (*ecdsa.PrivateKey, error) {
 	return k, nil
 }
 
-func buildCert(chainPEM []byte, key *ecdsa.PrivateKey) (*tls.Certificate, error) {
+func buildCert(chainPEM []byte, key crypto.Signer) (*tls.Certificate, error) {
 	var der [][]byte
 	rest := chainPEM
 	for {

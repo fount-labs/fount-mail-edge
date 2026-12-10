@@ -48,7 +48,9 @@ key isn't a real PEM key), so `/ready` stays 503 and SMTP answers `421` — that
 correct for a boot with no CA. Other ACME knobs: `ACME_DIRECTORY` (defaults to
 Let's Encrypt **staging**, which only dev accepts; a release sets production in
 `tinfoil-config.yml`) and `CERT_CACHE_DIR` (disk cert cache; production uses S3
-instead). Probes:
+instead). The RSA STARTTLS key (DESIGN.md §5) lives in `RSA_TLS_KEY_DIR`, default
+`/run/fount`; where that can't be written the edge logs `rsa TLS off` and serves the
+ECDSA certificate alone, so set it (e.g. `/tmp/devrsa`) to try the RSA path. Probes:
 
 ```sh
 curl -s localhost:18080/health                         # ok

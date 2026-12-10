@@ -116,6 +116,11 @@ type Options struct {
 	// space can't be walked (§4). nil builds defaults.
 	PerIPMessages *limit.Limiter
 	PerIPMisses   *limit.Limiter
+
+	// RSACerts is mail-front's RSA certificate, for senders that can't verify the
+	// ECDSA one (Microsoft 365 offers only ECDHE_RSA suites). Optional: nil, or
+	// not ready, serves Certs alone. Readiness never waits on it.
+	RSACerts CertSource
 }
 
 type Server struct {
@@ -342,10 +347,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 				continue
 			}
 			se.reply("220 go ahead")
-			tc := tls.Server(conn, &tls.Config{
-				Certificates: []tls.Certificate{*cert},
-				MinVersion:   tls.VersionTLS12,
-			})
+			tc := tls.Server(conn, s.tlsConfig(cert))
 			if err := tc.HandshakeContext(ctx); err != nil {
 				return
 			}
@@ -373,6 +375,38 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		default:
 			se.reply("502 5.5.1 not implemented")
 		}
+	}
+}
+
+// tlsConfig serves the mail-tls certificate and, once it's loaded, the RSA one.
+func (s *Server) tlsConfig(cert *tls.Certificate) *tls.Config {
+	certs := []tls.Certificate{*cert}
+	if s.opt.RSACerts != nil {
+		if rc, ok := s.opt.RSACerts.Current(); ok && rc != nil {
+			certs = append(certs, *rc)
+		}
+	}
+	if len(certs) == 1 {
+		return &tls.Config{Certificates: certs, MinVersion: tls.VersionTLS12}
+	}
+	return &tls.Config{GetCertificate: pickCertificate(certs), MinVersion: tls.VersionTLS12}
+}
+
+// pickCertificate serves the first certificate the client can use, so a client
+// that can verify ECDSA gets mail-tls's and an RSA-only one gets the RSA
+// certificate. A client that can use neither gets the first, and fails as it
+// would with that alone. The choice is by key type and signature scheme only:
+// a sender's SNI neither picks nor refuses a certificate, as with one.
+func pickCertificate(certs []tls.Certificate) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		h := *hello
+		h.ServerName = ""
+		for i := range certs {
+			if h.SupportsCertificate(&certs[i]) == nil {
+				return &certs[i], nil
+			}
+		}
+		return &certs[0], nil
 	}
 }
 

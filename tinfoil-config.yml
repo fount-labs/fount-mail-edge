@@ -20,7 +20,7 @@ memory: 8192
 # Per-boot keys generated inside the enclave; their public halves are in the
 # attestation, so no one outside ever holds them (design §5 "Edge keys").
 attested-keys:
-  - id: mail-tls   # ecdsa-p256: STARTTLS (ACME cert) + Device API TLS leaf; mail-front only
+  - id: mail-tls   # ecdsa-p256: STARTTLS (ACME cert) + Device API TLS leaf; mail-front only. Also endorses mail-front's own RSA STARTTLS key (Tinfoil has no rsa type)
     key: ecdsa-p256
   - id: mail-sign  # ed25519: signs each stored message (design §9)
     key: ed25519
@@ -96,7 +96,8 @@ containers:
       - COORDINATOR_AUTHORITY_KEY: "vK3iorrfE/ai+c61wPwKor80+RhCl+w6OiZLQXHWEjY=" # public, base64 raw Ed25519; DEV: the test coordinator's --mail-generation-authority seed (a Tinfoil secret). Replace with the Cloud vault pair's GENERATION_AUTHORITY_KEY before launch
 
   # Holds mail-tls and nothing from the vault: gateway mutual TLS, SMTP with
-  # STARTTLS, the CSR, and the tunnelled ports. Its one network is closed and
+  # STARTTLS, the CSRs, and the tunnelled ports. It also makes and holds the
+  # per-boot RSA STARTTLS key, which mail-tls endorses (docs/DESIGN.md "Edge keys"). Its one network is closed and
   # reaches only mail-core.
   - name: mail-front
     image: "ghcr.io/fount-labs/fount-mail-edge@sha256:d3b85be26d4b6a266480a3cedf6571127729b53cc89917d6b0bf2a3f7f158b77" # set by release
@@ -112,6 +113,11 @@ containers:
       retries: 3
       start_period: 1m
     ports: ["2525:2525", "8443:8443", "8088:8088"]
+    # The RSA STARTTLS key (internal/rsatls), made here at the first start in a boot.
+    # A named volume lives in memory, so it's gone each boot, but unlike a tmpfs it
+    # outlasts a restart of the container, which then reuses the key.
+    volumes:
+      - mail-front-rsa:/run/fount
     env:
       - MAIL_HOSTNAMES: "mx1.fountbox.com,mx2.fountbox.com"
       - BOOT_HOSTNAME_DOMAIN: "boot.fountbox.com" # one random name per boot, so each certificate is a new name set (design §6); needs *.boot.fountbox.com at the gateways

@@ -23,6 +23,11 @@ exist, and how a release gets them. Code comments cite its section numbers.
   - `mail-tls` (ecdsa-p256) — STARTTLS for SMTP, and the Device API TLS leaf.
   - `mail-sign` (ed25519) — signs each stored message (which key encrypted it).
   - `transfer` (x25519) — the vault seals the keyset to this.
+
+  mail-front also makes an RSA-3072 STARTTLS key each boot, for senders that
+  can't take ECDSA (Microsoft 365), since Tinfoil has no RSA attested key.
+  `mail-tls` endorses it, and `/operator/status` publishes the endorsement
+  (`docs/DESIGN.md` §5).
 - **Keys from the vault, checked.** The ACME, address MAC, and routing keys, and
   the S3 credentials, arrive from a vault after boot. The edge accepts only the
   keyset `KEYSET_COMMITMENT` names, and starts nothing else until it has one.
@@ -61,7 +66,8 @@ Real and exercised now:
   passkey recovery;
 - **ACME (RFC 8555, HTTP-01)** for the attested TLS key, with one certificate
   covering both MX names. The vault's CAA-pinned account key signs the order,
-  the attested `mail-tls` key is the cert key, and the certificate is cached (disk
+  the attested `mail-tls` key is the cert key (a second certificate covers the
+  endorsed RSA key), and the certificate is cached (disk
   in dev, chain-only S3 in prod). The account URL, which CAA `accounturi` pins, is
   published on `/operator/status` and shown by `edgectl status`. Exercised
   end-to-end against a mock ACME server;

@@ -72,7 +72,9 @@ gateway ────────────────────────
                                                      net: sendnet, sendout (allowlist: vaults, later the relay)
 ```
 
-- **`mail-front`** holds `mail-tls` and nothing from the vault. It terminates gateway mutual TLS
+- **`mail-front`** holds `mail-tls`, the per-boot RSA STARTTLS key it makes itself (in the
+  in-memory volume `/run/fount`, which no other container mounts; see DESIGN.md §5), and
+  nothing from the vault. It terminates gateway mutual TLS
   on the tunnel ports, speaks SMTP including STARTTLS, forwards ACME HTTP-01 requests, and passes
   each message and each RCPT check to `mail-core`. It has no egress: its only network is `frontlink`. It serves the challenge and Device API ports by forwarding to core.
   This is the code that parses hostile input from the internet, so it's the one that most needs
@@ -100,6 +102,7 @@ any keyset, S3, ACME, tunnel or link setting (`config.SendForbidden`).
 | Link | Calls | Notes |
 |---|---|---|
 | front → core | `POST /link/rcpt`, `POST /link/put`, `POST /link/csr`, `GET /link/cert?have=` | `put` carries the plaintext message, which front already saw when it terminated TLS. Core seals it. `have` tells core which leaf front holds, which core's `/ready` waits for |
+| front → core | `POST /link/rsa/csr`, `GET /link/rsa/cert` | The RSA key's CSR with `mail-tls`'s endorsement (JSON, `"v": 1`), and its chain. `/ready` doesn't wait on these |
 | front → core | the tunnelled challenge port, forwarded | Only `GET /` and `GET /.well-known/acme-challenge/…`; `/link/` is never reachable from outside |
 | front → core | the Device API's TLS port, forwarded | Only `deviceapi.Routes()`; `/operator` stays shim-only |
 | core → send | `POST /link/send`, `GET /link/send/status` | `send` carries `from`, `recipients` and the raw message. Send answers with per-recipient results, or 503 while sending is off. `status` is `on` or `off: <why>`, with the held send keyset's commitment |
@@ -119,6 +122,16 @@ the same attested key). Core orders with it (`acme.Issuer.IssueCSR`), holds the 
 caches it in S3 bound to the CSR's key, and front fetches the chain and pairs it with its key
 only if the leaf is for that key. Core can't check that the CSR's key is the attested one
 without tinfoil-go; a front that lied would only get a certificate for a key it holds anyway.
+
+The RSA certificate (DESIGN.md §5) follows the same path. Front posts a CSR over its RSA key
+with `mail-tls`'s endorsement of that key to `/link/rsa/csr`. Core takes it only after the
+`mail-tls` CSR, only for an RSA-3072 key, for exactly the `mail-tls` CSR's names, with a valid
+endorsement by that CSR's key, and only one RSA key per boot (a restarted front reloads the
+same one from `/run/fount`). It publishes the endorsement on `/operator/status` as `rsa_tls`,
+orders once the `mail-tls` chain is servable, caches the chain in S3 beside the `mail-tls` one
+(`edge/certs/<host>.rsa.pem`, bound to the RSA key), and front installs it only if the leaf is
+for its RSA key. Nothing waits on it: SMTP serves the `mail-tls` certificate alone until it
+arrives.
 
 ## What doesn't change
 

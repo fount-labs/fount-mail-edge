@@ -2,9 +2,11 @@ package certs
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -51,7 +53,7 @@ func (b *memBlobs) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 // selfSigned builds a tls.Certificate for key, the shape ACME issuance returns.
-func selfSigned(t *testing.T, key *ecdsa.PrivateKey, host string) *tls.Certificate {
+func selfSigned(t *testing.T, key crypto.Signer, host string) *tls.Certificate {
 	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
@@ -60,7 +62,7 @@ func selfSigned(t *testing.T, key *ecdsa.PrivateKey, host string) *tls.Certifica
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,5 +142,57 @@ func TestS3CacheMisses(t *testing.T) {
 	blobs.err = errors.New("s3 unavailable")
 	if _, ok, err := NewS3Cache(blobs, key).Load(cacheHost); ok || err == nil {
 		t.Fatalf("transient S3 error: ok=%v err=%v", ok, err)
+	}
+}
+
+// mail-tls's chain and the RSA key's chain live side by side, each loads only
+// for its own key, and neither overwrites the other. mail-core's chain-only
+// caches, built from the CSRs' public keys, see the same.
+func TestS3CacheKeepsEachKeysChainApart(t *testing.T) {
+	ecKey := newKey(t)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs := newMemBlobs()
+	ec, rs := NewS3Cache(blobs, ecKey), NewS3Cache(blobs, rsaKey)
+	if err := ec.Store(cacheHost, selfSigned(t, ecKey, cacheHost)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := rs.Load(cacheHost); ok || err != nil {
+		t.Fatalf("the RSA cache served mail-tls's chain: ok=%v err=%v", ok, err)
+	}
+	if err := rs.Store(cacheHost, selfSigned(t, rsaKey, cacheHost)); err != nil {
+		t.Fatal(err)
+	}
+	if len(blobs.m) != 2 {
+		t.Fatalf("%d objects, want one per key", len(blobs.m))
+	}
+	if _, ok := blobs.m["edge/certs/"+cacheHost+".pem"]; !ok {
+		t.Fatal("mail-tls's chain moved from its object")
+	}
+
+	for name, c := range map[string]struct {
+		cache *S3Cache
+		pub   crypto.PublicKey
+	}{
+		"ecdsa":       {ec, &ecKey.PublicKey},
+		"rsa":         {rs, &rsaKey.PublicKey},
+		"ecdsa chain": {NewS3ChainCache(blobs, &ecKey.PublicKey), &ecKey.PublicKey},
+		"rsa chain":   {NewS3ChainCache(blobs, &rsaKey.PublicKey), &rsaKey.PublicKey},
+	} {
+		cert, ok, err := c.cache.Load(cacheHost)
+		if err != nil || !ok {
+			t.Fatalf("%s: ok=%v err=%v", name, ok, err)
+		}
+		if !SameKey(cert.Leaf.PublicKey, c.pub) {
+			t.Fatalf("%s loaded the other key's chain", name)
+		}
+	}
+
+	// An RSA chain written where mail-tls's belongs is a miss, not served.
+	blobs.m["edge/certs/"+cacheHost+".pem"] = blobs.m["edge/certs/"+cacheHost+".rsa.pem"]
+	if _, ok, err := ec.Load(cacheHost); ok || err != nil {
+		t.Fatalf("mail-tls's cache served an RSA chain: ok=%v err=%v", ok, err)
 	}
 }
