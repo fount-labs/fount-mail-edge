@@ -72,12 +72,16 @@ func (a *API) postDecryptionKey() http.Handler {
 type coordinatorRoutingRequest struct {
 	MailboxID string `json:"mailbox_id"` // hex
 	routingRequest
+	// Senders lists the owners that are added senders (allowed-senders plan,
+	// E1), each one of Owners. They get no owner notices. Missing or empty
+	// makes every owner a full owner, as before senders.
+	Senders []string `json:"senders,omitempty"`
 }
 
 // postCoordinatorRouting handles POST /coordinator/routing: the current
 // coordinator writes an enrolled worker's owner list, with the same version
 // rule and limits as PUT /routing, which refuses an enrolled
-// mailbox.
+// mailbox. Only this route says which owners are senders.
 func (a *API) postCoordinatorRouting() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req coordinatorRoutingRequest
@@ -89,7 +93,7 @@ func (a *API) postCoordinatorRouting() http.Handler {
 		if !ok {
 			return
 		}
-		a.writeOwners(w, r, mid, req.routingRequest)
+		a.writeOwners(w, r, mid, req.routingRequest, req.Senders)
 	})
 }
 

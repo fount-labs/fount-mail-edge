@@ -49,7 +49,7 @@ func (f *ownerFixture) reload(t *testing.T) *routing.Store {
 
 func (f *ownerFixture) set(t *testing.T, id []byte, version uint64, owners ...string) {
 	t.Helper()
-	if err := f.s.SetOwners(context.Background(), id, version, owners, nil); err != nil {
+	if err := f.s.SetOwners(context.Background(), id, version, owners, nil, nil); err != nil {
 		t.Fatalf("SetOwners v%d %v: %v", version, owners, err)
 	}
 }

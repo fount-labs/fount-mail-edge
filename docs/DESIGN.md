@@ -236,8 +236,11 @@ enrolled (409 `not_coordinated`):
   X25519 public key>"}`. Mail stored from then on seals to the new key; mail already stored stays
   sealed to the old one, which the coordinator keeps. The current key again is 409. Answers
   `{"mailbox_id", "decryption_key_sha256"}`.
-- `POST /coordinator/routing`, body `{"mailbox_id": "<hex>", "version", "owners", "signers", "proofs"}`,
-  checked and answered as `PUT /routing`.
+- `POST /coordinator/routing`, body `{"mailbox_id": "<hex>", "version", "owners", "signers", "proofs",
+  "senders"}`, checked and answered as `PUT /routing`. `senders` (optional) lists the owners that
+  are added senders: owners for mail in every respect, but never sent owner notices, so a firm's
+  clients don't learn each other's addresses. Each must be in `owners` (400 otherwise); missing
+  or empty makes every owner a full owner. Each write sets every listed owner's flag.
 - `POST /coordinator/pause`, body `{"mailbox_id": "<hex>", "paused": true|false}`: the same
   pause as `POST /pause`. Answers `{"mailbox_id", "paused"}`.
 

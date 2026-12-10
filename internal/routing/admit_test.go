@@ -46,7 +46,7 @@ func TestAgentAdmitsItsOwnersSignedMail(t *testing.T) {
 func TestAgentAdmitsARecordedSigner(t *testing.T) {
 	f, wid := agentFixture(t)
 	const gapps = "example.com.0.gappssmtp.com"
-	if err := f.s.SetOwners(context.Background(), wid, 2, []string{"jane@example.com"}, map[string]string{"jane@example.com": gapps}); err != nil {
+	if err := f.s.SetOwners(context.Background(), wid, 2, []string{"jane@example.com"}, map[string]string{"jane@example.com": gapps}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.AdmitSender(context.Background(), agent, signedMail("jane@example.com", agent, gapps)); err != nil {

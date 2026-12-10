@@ -182,7 +182,7 @@ func TestGateIsDecidedAgainAtTheSequence(t *testing.T) {
 	}{
 		{"paused in between", func(f *ownerFixture, wid []byte) error { return f.s.SetPaused(ctx, wid, true) }, store.ErrAgentPaused},
 		{"owner removed in between", func(f *ownerFixture, wid []byte) error {
-			return f.s.SetOwners(ctx, wid, 2, []string{"bob@example.net"}, nil)
+			return f.s.SetOwners(ctx, wid, 2, []string{"bob@example.net"}, nil, nil)
 		}, store.ErrSenderRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

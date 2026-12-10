@@ -119,7 +119,7 @@ func TestRoutingVersionMonotonicProperty(t *testing.T) {
 				owners[i] = fmt.Sprintf("owner%d@example.com", rng.IntN(100))
 			}
 
-			err := s.SetOwners(ctx, id, v, owners, nil)
+			err := s.SetOwners(ctx, id, v, owners, nil, nil)
 			switch {
 			case v > cur || v == cur && slices.Equal(owners, list):
 				if err != nil {
