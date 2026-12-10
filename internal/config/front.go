@@ -104,5 +104,8 @@ func LoadFront() (*Front, error) {
 // finds the key and a new boot doesn't.
 func RSAKeyDir() string { return env("RSA_TLS_KEY_DIR", "/run/fount") }
 
+// SMTPPreferRSA is SMTP_PREFER_RSA=1: STARTTLS offers the RSA certificate first.
+func SMTPPreferRSA() bool { return env("SMTP_PREFER_RSA", "") == "1" }
+
 // LinkAddr is where mail-core listens for mail-front in a split edge.
 func LinkAddr() string { return env("LINK_ADDR", ":7025") }
