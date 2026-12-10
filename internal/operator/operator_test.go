@@ -660,3 +660,35 @@ func TestStatusPublishesRSAEndorsement(t *testing.T) {
 		t.Fatalf("after: %+v %v", got.RSATLS, err)
 	}
 }
+
+// TLS events are public too: Tinfoil keeps no logs, and a sender's failed
+// STARTTLS otherwise leaves no trace.
+func TestStatusPublishesTLSEvents(t *testing.T) {
+	f := newFixture(t)
+	f.boot(StateNoObject)
+	resp, err := http.Get(f.srv.URL + "/operator/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if string(raw["tls_events"]) != "[]" {
+		t.Fatalf("tls_events with no source = %s", raw["tls_events"])
+	}
+
+	yes := true
+	f.handler.SetTLSEvents(func() []smtp.TLSEvent {
+		return []smtp.TLSEvent{{Kind: smtp.TLSPlaintextRefused, Time: "2026-12-10T22:00:00Z", HELO: "mail.example", Verb: "MAIL", StartTLSAdvertised: &yes}}
+	})
+	c := &Client{HTTP: f.srv.Client(), Base: f.srv.URL}
+	got, err := c.Status(context.Background())
+	if err != nil || len(got.TLSEvents) != 1 || got.TLSEvents[0].HELO != "mail.example" || !*got.TLSEvents[0].StartTLSAdvertised {
+		t.Fatalf("status = %+v, %v", got, err)
+	}
+	if got.Routing != StateNoObject {
+		t.Fatalf("routing = %v", got.Routing)
+	}
+}

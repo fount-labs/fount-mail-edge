@@ -184,7 +184,7 @@ func TestTLS13RSAPSSOnlyGetsTheRSACertificate(t *testing.T) {
 	// And a TLS 1.3 handshake completes on the RSA certificate with the server's
 	// own config, the ClientHello narrowed to RSA-PSS before it picks.
 	srv := New(Options{Certs: staticCert{ec}, RSACerts: staticCert{rs}})
-	sc := srv.tlsConfig(&ec)
+	sc := srv.tlsConfig(&ec, nil)
 	inner := sc.GetCertificate
 	sc.GetCertificate = func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		h.SignatureSchemes = []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512}

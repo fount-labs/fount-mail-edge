@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -121,6 +122,10 @@ type Options struct {
 	// ECDSA one (Microsoft 365 offers only ECDHE_RSA suites). Optional: nil, or
 	// not ready, serves Certs alone. Readiness never waits on it.
 	RSACerts CertSource
+
+	// TLSEvents records failed STARTTLS handshakes and plaintext mail commands
+	// refused with 530 (tlsevents.go). nil makes the server its own.
+	TLSEvents *TLSEventLog
 }
 
 type Server struct {
@@ -132,6 +137,7 @@ type Server struct {
 	perSender *limit.Limiter
 	perIPMsgs *limit.Limiter
 	misses    *limit.Limiter
+	tlsEvents *TLSEventLog
 
 	mu      sync.Mutex
 	sources map[string]int // open connections per source
@@ -173,11 +179,19 @@ func New(o Options) *Server {
 	if misses == nil {
 		misses = limit.New(1.0/6, 20) // 20 misses, then 10 a minute
 	}
+	events := o.TLSEvents
+	if events == nil {
+		events = NewTLSEventLog()
+	}
 	return &Server{
 		opt: o, sem: make(chan struct{}, o.MaxConns), perIP: perIP, perSender: perSender,
-		perIPMsgs: perIPMsgs, misses: misses, sources: map[string]int{},
+		perIPMsgs: perIPMsgs, misses: misses, tlsEvents: events, sources: map[string]int{},
 	}
 }
+
+// TLSEvents is the server's record of failed STARTTLS handshakes and refused
+// plaintext mail commands.
+func (s *Server) TLSEvents() *TLSEventLog { return s.tlsEvents }
 
 // admit counts a connection against its source, or reports that it's over the cap.
 // Without this one source could hold every slot and lock everyone else out.
@@ -260,17 +274,21 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 type session struct {
-	s         *Server
-	conn      net.Conn
-	timer     *deadlineConn
-	r         *bufio.Reader
-	tls       bool
-	srcIP     string // the key for per-source limits: the IP, or its /64
-	clientIP  string // the full source address, sealed with each message
-	helo      string // the last EHLO or HELO name
-	hasMail   bool   // MAIL was accepted, which the sender can't show: <> is valid
-	recipient string
-	sender    string
+	s          *Server
+	conn       net.Conn
+	timer      *deadlineConn
+	r          *bufio.Reader
+	tls        bool
+	srcIP      string // the key for per-source limits: the IP, or its /64
+	clientIP   string // the full source address, sealed with each message
+	helo       string // the last EHLO or HELO name
+	greeting   string // "EHLO" or "HELO", whichever came last
+	advertised bool   // a plaintext EHLO reply listed STARTTLS
+	attempted  bool   // the client sent STARTTLS
+	refused    bool   // a plaintext mail command was refused, and recorded
+	hasMail    bool   // MAIL was accepted, which the sender can't show: <> is valid
+	recipient  string
+	sender     string
 }
 
 // deadlineConn gives each read and write the idle timeout, up to a fixed end for
@@ -335,20 +353,26 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 				se.reply("501 5.5.4 name too long")
 				continue
 			}
-			se.helo = name
+			se.helo, se.greeting = name, verb
 			if se.tls {
 				se.reply("250-%s\r\n250 SIZE %d", s.opt.Hostname, s.opt.MaxBytes)
 			} else {
 				se.reply("250-%s\r\n250-SIZE %d\r\n250 STARTTLS", s.opt.Hostname, s.opt.MaxBytes)
+				se.advertised = verb == "EHLO"
 			}
 		case "STARTTLS":
 			if se.tls {
 				se.reply("503 5.5.1 already in TLS")
 				continue
 			}
+			se.attempted = true
 			se.reply("220 go ahead")
-			tc := tls.Server(conn, s.tlsConfig(cert))
+			obs := &handshakeObs{}
+			raw := &firstBytesConn{Conn: conn}
+			tc := tls.Server(raw, s.tlsConfig(cert, obs))
+			start := time.Now()
 			if err := tc.HandshakeContext(ctx); err != nil {
+				se.handshakeFailed(err, obs, raw.first, time.Since(start))
 				return
 			}
 			conn = tc
@@ -358,6 +382,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 			se.endTransaction()
 		case "MAIL", "RCPT", "DATA":
 			if !se.tls {
+				se.plaintextRefused(verb)
 				se.reply("530 5.7.0 Must issue a STARTTLS command first")
 				continue
 			}
@@ -379,17 +404,41 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 }
 
 // tlsConfig serves the mail-tls certificate and, once it's loaded, the RSA one.
-func (s *Server) tlsConfig(cert *tls.Certificate) *tls.Config {
+// A non-nil obs records the ClientHello and the certificate chosen, for the TLS
+// event a failed handshake leaves; neither changes what is served.
+func (s *Server) tlsConfig(cert *tls.Certificate, obs *handshakeObs) *tls.Config {
 	certs := []tls.Certificate{*cert}
 	if s.opt.RSACerts != nil {
 		if rc, ok := s.opt.RSACerts.Current(); ok && rc != nil {
 			certs = append(certs, *rc)
 		}
 	}
-	if len(certs) == 1 {
-		return &tls.Config{Certificates: certs, MinVersion: tls.VersionTLS12}
+	if obs == nil {
+		obs = &handshakeObs{}
 	}
-	return &tls.Config{GetCertificate: pickCertificate(certs), MinVersion: tls.VersionTLS12}
+	obs.loaded = CertsLoaded{ECDSA: true, RSA: len(certs) > 1}
+	pick := pickCertificate(certs)
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			obs.sawHello(hello)
+			return nil, nil
+		},
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			c, err := pick(hello)
+			if c != nil {
+				obs.sawPick(c, !suits(hello, c))
+			}
+			return c, err
+		},
+	}
+}
+
+// suits is pickCertificate's test of one certificate.
+func suits(hello *tls.ClientHelloInfo, c *tls.Certificate) bool {
+	h := *hello
+	h.ServerName = ""
+	return h.SupportsCertificate(c) == nil
 }
 
 // pickCertificate serves the first certificate the client can use, so a client
@@ -399,15 +448,50 @@ func (s *Server) tlsConfig(cert *tls.Certificate) *tls.Config {
 // a sender's SNI neither picks nor refuses a certificate, as with one.
 func pickCertificate(certs []tls.Certificate) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		h := *hello
-		h.ServerName = ""
 		for i := range certs {
-			if h.SupportsCertificate(&certs[i]) == nil {
+			if suits(hello, &certs[i]) {
 				return &certs[i], nil
 			}
 		}
 		return &certs[0], nil
 	}
+}
+
+// handshakeFailed records a failed STARTTLS handshake as a TLS event.
+func (se *session) handshakeFailed(err error, obs *handshakeObs, first []byte, took time.Duration) {
+	loaded := obs.loaded
+	e := TLSEvent{
+		Kind:         TLSHandshakeFailed,
+		HELO:         scrubName(se.helo),
+		Error:        scrubError(err),
+		HandshakeMS:  took.Milliseconds(),
+		ClientHello:  obs.hello,
+		CertsLoaded:  &loaded,
+		CertPicked:   obs.picked,
+		CertFallback: obs.fallback,
+	}
+	if obs.hello == nil {
+		e.NoClientHello = true
+		e.FirstBytes = hex.EncodeToString(firstBytesShown(first))
+	}
+	se.s.tlsEvents.add(e)
+}
+
+// plaintextRefused records the first mail command a connection sent before TLS.
+func (se *session) plaintextRefused(verb string) {
+	if se.refused {
+		return
+	}
+	se.refused = true
+	advertised, attempted := se.advertised, se.attempted
+	se.s.tlsEvents.add(TLSEvent{
+		Kind:               TLSPlaintextRefused,
+		HELO:               scrubName(se.helo),
+		Verb:               verb,
+		Greeting:           se.greeting,
+		StartTLSAdvertised: &advertised,
+		StartTLSAttempted:  &attempted,
+	})
 }
 
 func (se *session) endTransaction() {

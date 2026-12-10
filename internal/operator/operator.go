@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
+	"github.com/fount-labs/fount-mail-edge/internal/smtp"
 )
 
 // The operations, which are also the last part of each path.
@@ -73,6 +74,10 @@ type StatusResponse struct {
 	// RSATLS is mail-front's RSA STARTTLS key and mail-tls's endorsement of it
 	// (internal/rsatls). Absent until the edge has the key.
 	RSATLS *RSATLS `json:"rsa_tls,omitempty"`
+	// TLSEvents are the latest failed STARTTLS handshakes and plaintext mail
+	// commands refused with 530, newest first (internal/smtp/tlsevents.go). They
+	// hold no IP address, envelope address, or message content.
+	TLSEvents []smtp.TLSEvent `json:"tls_events"`
 }
 
 // RSATLS lets a verifier tie the RSA certificate the edge serves to the attested
@@ -92,6 +97,7 @@ type Handler struct {
 	acmeAccount func() string
 	send        func() (state, commitment string)
 	rsaTLS      func() *RSATLS
+	tlsEvents   func() []smtp.TLSEvent
 	now         func() time.Time
 
 	mu     sync.Mutex
@@ -114,6 +120,10 @@ func (h *Handler) SetSend(f func() (state, commitment string)) { h.send = f }
 // Call it before serving.
 func (h *Handler) SetRSATLS(f func() *RSATLS) { h.rsaTLS = f }
 
+// SetTLSEvents names where /operator/status reads the TLS events from. Call it
+// before serving.
+func (h *Handler) SetTLSEvents(f func() []smtp.TLSEvent) { h.tlsEvents = f }
+
 func (h *Handler) status(w http.ResponseWriter) {
 	out := StatusResponse{Routing: h.routing.State()}
 	if h.acmeAccount != nil {
@@ -124,6 +134,12 @@ func (h *Handler) status(w http.ResponseWriter) {
 	}
 	if h.rsaTLS != nil {
 		out.RSATLS = h.rsaTLS()
+	}
+	if h.tlsEvents != nil {
+		out.TLSEvents = h.tlsEvents()
+	}
+	if out.TLSEvents == nil {
+		out.TLSEvents = []smtp.TLSEvent{}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

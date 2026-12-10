@@ -54,6 +54,7 @@ func runFront() error {
 	defer stop()
 
 	core := &link.Client{Base: "http://" + cfg.CoreLink, HTTP: &http.Client{Timeout: 3 * time.Minute}}
+	tlsEvents := smtp.NewTLSEventLog()
 	certMgr := certs.NewManager()
 	rsaMgr := certs.NewRSAManager()
 
@@ -80,6 +81,7 @@ func runFront() error {
 		Recipients: core,
 		MaxBytes:   cfg.MaxMessageBytes,
 		RSACerts:   rsaMgr,
+		TLSEvents:  tlsEvents,
 	})
 	smtpLn, err := tunnelListener(cfg.GatewayPins, k, cfg.SMTPAddr)
 	if err != nil {
@@ -97,6 +99,7 @@ func runFront() error {
 	go func() { errc <- ignoreClosed(acmeSrv.Serve(acmeLn)) }()
 	names := acme.WithBootName(cfg.MailHostnames, cfg.BootDomain)
 	go frontCertLoop(ctx, core, k.TLS, certMgr, names, frontCertTiming{})
+	go pushTLSEvents(ctx, core, tlsEvents, tlsEventTiming{})
 	if rsaTLS != nil {
 		go frontRSACertLoop(ctx, core, rsaTLS, rsaMgr, names, frontCertTiming{})
 	}
@@ -240,6 +243,52 @@ func installChain(ctx context.Context, routes chainRoutes, key crypto.Signer, mg
 	mgr.Set(cert)
 	log.Printf("edge: front: %scertificate installed, leaf %s", routes.label, link.LeafHash(cert.Certificate[0]))
 	return true, nil
+}
+
+// tlsEventTiming paces pushTLSEvents; zero fields take the defaults.
+type tlsEventTiming struct {
+	settle  time.Duration // how long to gather events before a push
+	retry   time.Duration // after a failed push
+	refresh time.Duration // a push with nothing new, so a restarted core relearns them
+}
+
+// pushTLSEvents keeps core's copy of front's TLS events current, for
+// /operator/status, which core serves. Core never dials front, so front pushes
+// after each new event and now and then besides.
+func pushTLSEvents(ctx context.Context, core *link.Client, events *smtp.TLSEventLog, t tlsEventTiming) {
+	if t.settle == 0 {
+		t.settle = time.Second
+	}
+	if t.retry == 0 {
+		t.retry = 10 * time.Second
+	}
+	if t.refresh == 0 {
+		t.refresh = 5 * time.Minute
+	}
+	next := t.refresh
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-events.Changed():
+			if !wait(ctx, t.settle) {
+				return
+			}
+		case <-time.After(next):
+		}
+		next = t.refresh
+		got := events.Events()
+		if len(got) == 0 {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := core.PushTLSEvents(pctx, got)
+		cancel()
+		if err != nil {
+			log.Printf("edge: front: TLS events not pushed: %v", err)
+			next = t.retry
+		}
+	}
 }
 
 // rsaKey is the edge's RSA STARTTLS key and mail-tls's endorsement of it.
