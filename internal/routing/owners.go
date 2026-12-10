@@ -22,7 +22,7 @@ import (
 // device wrote, so before the edge mails an owner it proves the owner reads that
 // address itself. The proof is the owner's own mail (signers.go): a message to
 // the worker, signed by their domain, or the signer recorded for them, with the
-// worker in its signed To or Cc. The edge mails no one until then, and an owner
+// worker in its To or Cc (sendercheck.SignedBy). The edge mails no one until then, and an owner
 // is mailable as soon as it arrives. A license can have more than one owner.
 // Every proved owner hears about a new one, because the closed app does pairing
 // and a bad build could pair an attacker.

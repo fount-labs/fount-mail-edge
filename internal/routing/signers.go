@@ -14,8 +14,8 @@ import (
 
 // An owner proves they read their address with their own mail (no-connect-email
 // plan, interface 2). When the edge stores a message for a worker, and the
-// message's sender check has a signature that is strong and Covers, from the
-// owner's signer, with the worker's address in the To or Cc it signs and a
+// message's sender check has a signature from the owner's signer that signs
+// their identity, with the worker's address in the message's To or Cc and a
 // signed Date in the window (sendercheck.SignedBy), the From owner is proved.
 //
 // An owner's signer is their address's domain, or the domain the device recorded
@@ -145,8 +145,7 @@ func (s *Store) ownerSigner(v *sendercheck.Verdict, signer []byte) func(domain s
 }
 
 // signedByOwner reports whether v carries the From owner's proof for recipient: a
-// signature from their signer that is strong, Covers, and signs recipient in To or
-// Cc with a Date in the window (sendercheck.SignedBy).
+// signature from their signer that SignedBy accepts. AdmitSender uses it too.
 func (s *Store) signedByOwner(v *sendercheck.Verdict, signer []byte, recipient string) bool {
 	is := s.ownerSigner(v, signer)
 	return slices.ContainsFunc(v.DKIM, func(sig sendercheck.Signature) bool {

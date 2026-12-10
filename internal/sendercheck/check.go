@@ -78,9 +78,14 @@ type Signature struct {
 	// Testing is true when the key record has t=y.
 	Testing bool `json:"testing"`
 	// Covers is true when every required field is signed, and no signed field has
-	// an unsigned second copy.
+	// an unsigned second copy. It keeps this strict meaning for coordinators that
+	// predate Identity.
 	Covers bool `json:"covers"`
-	// Unsigned lists the required fields that fail Covers.
+	// Identity is true when the signature is Strong and From, Date and Subject
+	// are each present and every copy is signed.
+	Identity bool `json:"identity"`
+	// Unsigned lists each of checked that is present, or required, and not
+	// fully signed (every copy listed in h=).
 	Unsigned []string `json:"unsigned,omitempty"`
 	// Hash is the SHA-256 of the b= value, for the app's replay check.
 	Hash string `json:"hash"`
@@ -90,6 +95,8 @@ type Signature struct {
 }
 
 type Headers struct {
+	// To and Cc may be unsigned; Signature.Unsigned says whether a signature
+	// covers them.
 	MessageID  string   `json:"message_id,omitempty"`
 	InReplyTo  string   `json:"in_reply_to,omitempty"`
 	References string   `json:"references,omitempty"`
@@ -118,9 +125,18 @@ func Failed(why string) []byte {
 }
 
 // required are always signed; whenPresent are signed if the message has them.
+// Together they decide Covers, the old strict rule.
 var (
 	required    = []string{"from", "to", "date", "subject"}
 	whenPresent = []string{"cc", "content-type", "mime-version", "reply-to", "in-reply-to", "references"}
+)
+
+// checked are the fields Unsigned reports on; identity are the ones Identity
+// needs every copy of signed.
+var (
+	checked = []string{"from", "to", "date", "subject", "message-id", "cc", "reply-to",
+		"in-reply-to", "references", "content-type", "mime-version"}
+	identity = []string{"from", "date", "subject"}
 )
 
 const maxSignatures = 8
@@ -225,34 +241,46 @@ func checkDKIM(fields []field, body []byte, fromDomain string, now time.Time, lo
 			s.Result, s.Error = resultPermError, err.Error()
 		}
 		s.KeyBits, s.Testing = keyFacts(records)
-		s.Unsigned = unsigned(s.Headers, counts)
-		s.Covers = len(s.Unsigned) == 0
+		listed := map[string]int{}
+		for _, name := range s.Headers {
+			listed[name]++
+		}
+		s.Unsigned = unsigned(listed, counts)
+		s.Covers = covers(listed, counts)
+		s.Identity = s.Strong() && !slices.ContainsFunc(identity, func(n string) bool { return counts[n] == 0 || listed[n] < counts[n] })
 		s.Aligned = fromDomain != "" && s.Domain == fromDomain && s.Strong() && s.Covers
 		sigs = append(sigs, s)
 	}
 	return sigs
 }
 
-// unsigned lists the required fields a signature doesn't fully cover. A field
-// with n copies must be listed at least n times in h=, or an unsigned copy could
-// be the one a reader shows.
-func unsigned(h []string, counts map[string]int) []string {
-	listed := map[string]int{}
-	for _, name := range h {
-		listed[name]++
-	}
+// unsigned lists the checked fields a signature doesn't fully cover, and the
+// required ones the message lacks. A field with n copies must be listed at least
+// n times in h=, or an unsigned copy could be the one a reader shows.
+func unsigned(listed, counts map[string]int) []string {
 	var out []string
-	for _, name := range required {
-		if counts[name] == 0 || listed[name] < counts[name] {
-			out = append(out, name)
-		}
-	}
-	for _, name := range whenPresent {
-		if listed[name] < counts[name] {
+	for _, name := range checked {
+		if counts[name] == 0 && slices.Contains(required, name) || listed[name] < counts[name] {
 			out = append(out, name)
 		}
 	}
 	return out
+}
+
+// covers is Covers: every required field present and fully signed, and every
+// whenPresent field fully signed.
+func covers(listed, counts map[string]int) bool {
+	for _, name := range required {
+		if counts[name] == 0 || listed[name] < counts[name] {
+			return false
+		}
+	}
+	for _, name := range whenPresent {
+		if listed[name] < counts[name] {
+			return false
+		}
+	}
+	return true
 }
 
 // parseFrom accepts exactly one From field holding exactly one plain mailbox.
@@ -341,29 +369,51 @@ func (s Signature) Strong() bool {
 func (s Signature) Temporary() bool { return s.Result == resultTempError }
 
 // The window a signed Date must fall in, from arrival, for SignedBy. It's the
-// broker's and the app's window for running a job (fount-broker decide).
+// broker's and the app's window for running a job (fount-broker decide). When the
+// recipient isn't in a signed To or Cc (Microsoft 365 doesn't sign To), the
+// signed Message-ID must be fresh within MaxUnsignedRecipientAge instead, and the
+// coordinator refuses a signature it has already seen.
 const (
-	MaxDateAge   = 2 * 24 * time.Hour
-	MaxDateAhead = time.Hour
+	MaxDateAge              = 2 * 24 * time.Hour
+	MaxUnsignedRecipientAge = 6 * time.Hour
+	MaxDateAhead            = time.Hour
 )
 
-// SignedBy reports whether a signature with d= domain is Strong and Covers,
-// recipient is in the To or Cc it signs, and the single Date, which it also
-// signs, is within MaxDateAge before arrival and MaxDateAhead after. A signature
-// that Covers signs every copy of To, Cc and Date, so the values in Headers and
-// DateSkewSeconds are the ones it signed. Unlike RecipientSigned this holds for
-// any domain, aligned or not; the caller picks the domain.
+// SignedBy reports whether a signature with d= domain signs the sender's
+// identity (Identity: Strong, every copy of From, Date and Subject) and
+// recipient is in the message's To or Cc, with the single Date within the window
+// before arrival and MaxDateAhead after. The window is MaxDateAge when the
+// signature signs the To or Cc that names recipient; otherwise the signature
+// must also sign the single Message-ID, and the window is
+// MaxUnsignedRecipientAge. Unlike RecipientSigned this holds for any domain,
+// aligned or not; the caller picks the domain.
 func (v *Verdict) SignedBy(domain, recipient string) bool {
 	if domain == "" || v.DateSkewSeconds == nil {
 		return false
 	}
 	skew := time.Duration(*v.DateSkewSeconds) * time.Second
-	if skew < -MaxDateAge || skew > MaxDateAhead || !recipientIn(v.Headers, recipient) {
+	if skew > MaxDateAhead || skew < -MaxDateAge || !recipientIn(v.Headers, recipient) {
 		return false
 	}
 	return slices.ContainsFunc(v.DKIM, func(s Signature) bool {
-		return strings.EqualFold(s.Domain, domain) && s.Strong() && s.Covers
+		if !strings.EqualFold(s.Domain, domain) || !s.Strong() || !(s.Identity || s.Covers) {
+			return false
+		}
+		if v.recipientSignedBy(s, recipient) {
+			return true
+		}
+		return v.Headers.MessageID != "" && slices.Contains(s.Headers, "message-id") && skew >= -MaxUnsignedRecipientAge
 	})
+}
+
+// recipientSignedBy reports whether recipient is in a To or Cc that s signs.
+// Headers.To and Cc are set only for a single copy, so one listing in h= signs
+// it.
+func (v *Verdict) recipientSignedBy(s Signature, recipient string) bool {
+	in := func(as []string) bool {
+		return slices.ContainsFunc(as, func(a string) bool { return strings.EqualFold(a, recipient) })
+	}
+	return in(v.Headers.To) && slices.Contains(s.Headers, "to") || in(v.Headers.Cc) && slices.Contains(s.Headers, "cc")
 }
 
 // Parse reads a stored check. It reports false for a check that couldn't run, or

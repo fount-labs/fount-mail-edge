@@ -87,10 +87,10 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
 - **An email agent takes mail only from its owners** (fount `email-only-agents.md` E1). A
   worker address (a record with a handle above it) admits a message only when its From is one
   of that worker's owners and the check carries the owner proof below (`signers.go`), so the
-  agent's address is in the To or Cc that owner's signer signed. Anything else gets
-  `550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount
-  with a personal Gmail or Outlook address and send from it, or ask your email admin to turn on
-  DKIM.` It names no address. Nothing
+  agent's address is in the message's To or Cc (fount `sender-rules.md`). Anything else gets
+  `550 5.7.1 This address only takes mail from people its owner added, sent from their own
+  address and signed by their email provider.`, the same for strangers and failed signatures. It
+  names no address. Nothing
   is stored or sequenced (`internal/routing/admit.go`, run by the store before it spends a
   sequence). An owner whose work mail is signed by another domain (`*.onmicrosoft.com`,
   `*.gappssmtp.com`) fails the proof and uses a personal address instead (fount
@@ -133,9 +133,16 @@ one; `PUT /routing` ignores a `proofs` field an old app still sends.
 **Owner proof.** `/send` mails only owners the edge has proved read their address. The proof is
 the owner's own mail: when the edge stores a message for a worker whose sender check has a
 signature that passes, is strong (no `l=`, not `t=y`, ed25519 or RSA of 1024 bits or more) and
-covers the required fields, from the From owner's signer, with the worker's address in the To or
-Cc it signs and a signed Date from 2 days before arrival to 1 hour after, the owner is proved
-(`internal/routing/signers.go`). The owner's signer is their address's domain, or the one
+signs every copy of From, Date and Subject (`identity`), from the From owner's signer, with the
+worker's address in the message's To or Cc, the owner is proved (`internal/routing/signers.go`,
+`sendercheck.SignedBy`; fount `sender-rules.md`). When the signature signs the To or Cc that
+names the worker, the signed Date must be from 2 days before arrival to 1 hour after. When it
+doesn't (Microsoft 365 never signs To), it must sign the message's single Message-ID, and the
+Date must be from 6 hours before arrival to 1 hour after; the coordinator refuses a signature
+hash it has seen on any agent of the license. Each check signature's `covers` keeps its old,
+strict meaning for older coordinators; `unsigned` lists every field among From, To, Date,
+Subject, Message-ID, Cc, Reply-To, In-Reply-To, References, Content-Type and MIME-Version that
+is present, or required, and not fully signed. The same rule admits mail to an agent. The owner's signer is their address's domain, or the one
 recorded on `PUT /routing` as `"signers": {"<owner address>": "<domain>"}`, for mail signed by
 another domain, such as Google Workspace's `<domain>.<n>.gappssmtp.com`. Their own domain always
 counts as well. A recorded signer is kept as a keyed hash beside the owner. An entry equal to the owner's own

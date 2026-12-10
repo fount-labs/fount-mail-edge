@@ -75,7 +75,7 @@ func TestMailThatDoesntProve(t *testing.T) {
 		"to another worker":          signedMail("jane@example.com", "ap.smith@fountbox.com", "example.com"),
 		"the worker in an unsigned Cc": jane(func(v *sendercheck.Verdict) {
 			v.Headers.To, v.Headers.Cc = []string{"bob@example.com"}, []string{worker}
-			v.DKIM[0].Covers, v.DKIM[0].Unsigned = false, []string{"cc"}
+			v.DKIM[0].Covers, v.DKIM[0].Unsigned = false, []string{"cc", "message-id"}
 		}),
 		"the worker only in Bcc":    jane(func(v *sendercheck.Verdict) { v.Headers.To = []string{"bob@example.com"} }),
 		"a stale date (a replay)":   jane(func(v *sendercheck.Verdict) { v.DateSkewSeconds = &stale }),

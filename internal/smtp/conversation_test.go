@@ -1042,7 +1042,7 @@ func (g *gatedStore) Put(ctx context.Context, env store.Envelope, raw []byte) (s
 // stores anything.
 func TestAgentTakesMailOnlyFromItsOwners(t *testing.T) {
 	const agent = "ap.smith@fountbox.com"
-	const notOwner = "550 5.7.1 This address only takes mail from its owners. If you're an owner, sign in to Fount with a personal Gmail or Outlook address and send from it, or ask your email admin to turn on DKIM."
+	const notOwner = "550 5.7.1 This address only takes mail from people its owner added, sent from their own address and signed by their email provider."
 	for _, tc := range []struct {
 		name, msg, want string
 		paused          bool
