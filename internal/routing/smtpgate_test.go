@@ -144,11 +144,11 @@ func TestSMTPGoesThroughTheRealGate(t *testing.T) {
 		msg               string
 	}{
 		{"owner, signed", "jane@example.com", "DKIM-Signature: d=example.com\r\n", false, 250, ""},
-		{"stranger, signed", "mallory@example.org", "DKIM-Signature: d=example.org\r\n", false, 550, "This address only takes mail from its owners."},
-		{"owner's From, unsigned", "jane@example.com", "", false, 550, "This address only takes mail from its owners."},
-		{"owner's From, a stranger's signature", "jane@example.com", "DKIM-Signature: d=example.org\r\n", false, 550, "This address only takes mail from its owners."},
+		{"stranger, signed", "mallory@example.org", "DKIM-Signature: d=example.org\r\n", false, 550, "This address only takes mail from people its owner added"},
+		{"owner's From, unsigned", "jane@example.com", "", false, 550, "This address only takes mail from people its owner added"},
+		{"owner's From, a stranger's signature", "jane@example.com", "DKIM-Signature: d=example.org\r\n", false, 550, "This address only takes mail from people its owner added"},
 		{"owner, paused", "jane@example.com", "DKIM-Signature: d=example.com\r\n", true, 550, "This agent is paused."},
-		{"stranger, paused", "mallory@example.org", "DKIM-Signature: d=example.org\r\n", true, 550, "This address only takes mail from its owners."},
+		{"stranger, paused", "mallory@example.org", "DKIM-Signature: d=example.org\r\n", true, 550, "This address only takes mail from people its owner added"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := f.s.SetPaused(context.Background(), wid, tc.pause); err != nil {

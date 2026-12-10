@@ -54,6 +54,31 @@ func TestAgentAdmitsARecordedSigner(t *testing.T) {
 	}
 }
 
+// Microsoft 365 doesn't sign To: a signed Message-ID and a Date within 6 hours
+// stand in for it.
+func TestAgentAdmitsUnsignedToWithinSixHours(t *testing.T) {
+	ms := func(age time.Duration, mid string) []byte {
+		return check(func(v *sendercheck.Verdict) {
+			v.From = sendercheck.From{Address: "jane@example.com", Domain: "example.com"}
+			v.Headers.To, v.Headers.MessageID = []string{agent}, mid
+			s := int64(-age.Seconds())
+			v.DateSkewSeconds = &s
+			v.DKIM[0].Domain = "example.com"
+			v.DKIM[0].Headers = []string{"from", "date", "subject", "message-id"}
+			v.DKIM[0].Covers, v.DKIM[0].Unsigned = false, []string{"to"}
+		})
+	}
+	f, _ := agentFixture(t)
+	if err := f.s.AdmitSender(context.Background(), agent, ms(5*time.Hour, "<a@example.com>")); err != nil {
+		t.Fatalf("within 6h: %v", err)
+	}
+	for name, c := range map[string][]byte{"7h old": ms(7*time.Hour, "<a@example.com>"), "no Message-ID": ms(time.Hour, "")} {
+		if err := f.s.AdmitSender(context.Background(), agent, c); !errors.Is(err, store.ErrSenderRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestAgentRefusesEveryoneElse(t *testing.T) {
 	jane := func(change func(*sendercheck.Verdict)) []byte {
 		return check(func(v *sendercheck.Verdict) {
@@ -87,7 +112,7 @@ func TestAgentRefusesEveryoneElse(t *testing.T) {
 			v.DKIM[0].Algorithm, v.DKIM[0].KeyBits = "rsa-sha1", 2048
 		}),
 		"From not covered": jane(func(v *sendercheck.Verdict) {
-			v.DKIM[0].Covers, v.DKIM[0].Unsigned = false, []string{"from"}
+			v.DKIM[0].Covers, v.DKIM[0].Identity, v.DKIM[0].Unsigned = false, false, []string{"from"}
 		}),
 		"an unreadable message": sendercheck.Failed("the message header couldn't be read"),
 	} {

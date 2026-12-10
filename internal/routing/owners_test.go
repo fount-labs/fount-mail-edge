@@ -100,7 +100,7 @@ func check(change func(*sendercheck.Verdict)) []byte {
 	skew := int64(-30)
 	v := sendercheck.Verdict{V: sendercheck.Version, CheckedBy: "edge", DKIM: []sendercheck.Signature{{
 		Selector: "s1", Algorithm: "ed25519-sha256", Result: "pass", KeyBits: 256,
-		Headers: []string{"from", "to", "date", "subject"}, Covers: true, Hash: "h",
+		Headers: []string{"from", "to", "date", "subject"}, Covers: true, Identity: true, Hash: "h",
 	}}, DateSkewSeconds: &skew}
 	change(&v)
 	b, _ := json.Marshal(v)

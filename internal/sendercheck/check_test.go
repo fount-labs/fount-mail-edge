@@ -289,10 +289,11 @@ func TestSignedBy(t *testing.T) {
 			t.Errorf("%s counts", name)
 		}
 	}
+	// An unsigned Cc doesn't stop the signed To counting, on the 2-day window.
 	cc := vs["ed25519 relaxed"]
 	cc.Raw = "Cc: " + recipient + "\r\n" + cc.Raw
-	if checkVector(t, cc).SignedBy("example.com", recipient) {
-		t.Error("an unsigned Cc counts")
+	if v := checkVector(t, cc); !v.SignedBy("example.com", recipient) || v.DKIM[0].Covers || !v.DKIM[0].Identity {
+		t.Errorf("a signed To beside an unsigned Cc: %+v", v.DKIM[0])
 	}
 	for _, at := range []time.Time{received.Add(MaxDateAge + time.Minute), received.Add(-MaxDateAhead - time.Minute)} {
 		late, err := Check(Input{Raw: []byte(vs["ed25519 relaxed"].Raw), Recipient: recipient, ReceivedAt: at}, vs["ed25519 relaxed"].lookup)
