@@ -262,3 +262,18 @@ func TestMaxTLS12CapsTheVersion(t *testing.T) {
 		}
 	}
 }
+
+// STARTTLS never sends a session ticket: Exchange Online hangs up on Go's
+// early TLS 1.3 NewSessionTicket (golang/go#70232).
+func TestSTARTTLSSendsNoSessionTicket(t *testing.T) {
+	ec, rs := dualCerts(t)
+	addr := dualServer(t, ec, staticCert{rs})
+	cache := tls.NewLRUClientSessionCache(4)
+	cfg := &tls.Config{InsecureSkipVerify: true, ServerName: testHostname, ClientSessionCache: cache}
+	if _, err := handshake(t, addr, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := cache.Get(testHostname); ok && s != nil {
+		t.Fatal("the server issued a session ticket")
+	}
+}
