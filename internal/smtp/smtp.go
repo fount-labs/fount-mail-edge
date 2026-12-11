@@ -123,6 +123,11 @@ type Options struct {
 	// not ready, serves Certs alone. Readiness never waits on it.
 	RSACerts CertSource
 
+	// PreferRSA serves the RSA certificate to every sender that can use it, and
+	// mail-tls's only to those that can't. Off by default; on in dev while we
+	// learn whether Exchange Online refuses the ECDSA chain (docs/DESIGN.md).
+	PreferRSA bool
+
 	// TLSEvents records failed STARTTLS handshakes and plaintext mail commands
 	// refused with 530 (tlsevents.go). nil makes the server its own.
 	TLSEvents *TLSEventLog
@@ -410,7 +415,11 @@ func (s *Server) tlsConfig(cert *tls.Certificate, obs *handshakeObs) *tls.Config
 	certs := []tls.Certificate{*cert}
 	if s.opt.RSACerts != nil {
 		if rc, ok := s.opt.RSACerts.Current(); ok && rc != nil {
-			certs = append(certs, *rc)
+			if s.opt.PreferRSA {
+				certs = []tls.Certificate{*rc, *cert}
+			} else {
+				certs = append(certs, *rc)
+			}
 		}
 	}
 	if obs == nil {

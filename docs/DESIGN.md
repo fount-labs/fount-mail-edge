@@ -93,6 +93,11 @@ for it alongside the ECDSA one.
   the boot's name set (2 of Let's Encrypt's 5 a week), plus renewals.
 - *Later.* An `rsa` attested-key type has been requested from Tinfoil. If it ships, this key
   moves into `attested-keys`, the attestation names it directly, and the endorsement goes away.
+- *RSA first (`SMTP_PREFER_RSA=1`, dev only).* Exchange Online offers TLS 1.3 with ECDSA, takes
+  mail-tls's certificate, and hangs up about 160 ms later with no alert (`tls_events`, 2026-12-10),
+  then retries in plaintext and gets `530`. openssl and Windows Server 2025's Schannel complete the
+  same handshake. The switch serves the RSA certificate to every sender that can use it, to learn
+  whether Exchange Online refuses the ECDSA chain (YE2 → Root YE → X2 → X1). Unset, ECDSA comes first.
 - *Failed handshakes.* A STARTTLS handshake that fails closes the connection with no reply,
   and Tinfoil has no container logs, so mail-front keeps the latest 32 failures and plaintext
   `530` refusals in memory (`internal/smtp/tlsevents.go`) and `GET /operator/status` publishes

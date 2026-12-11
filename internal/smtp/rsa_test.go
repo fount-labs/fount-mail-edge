@@ -202,3 +202,39 @@ func TestTLS13RSAPSSOnlyGetsTheRSACertificate(t *testing.T) {
 		t.Fatal("the TLS 1.3 handshake didn't use the RSA certificate")
 	}
 }
+
+// PreferRSA serves the RSA certificate to anyone who can use it, ECDSA to anyone
+// who can't, and changes nothing while the RSA certificate isn't ready.
+func TestPreferRSAServesRSAFirst(t *testing.T) {
+	ec, rs := dualCerts(t)
+	opts := func(rsaCerts CertSource) Options {
+		return Options{Hostname: testHostname, Domain: testDomain, Certs: staticCert{ec}, RSACerts: rsaCerts, PreferRSA: true, Store: &captureStore{}, MaxBytes: 4096}
+	}
+	addr := serve(t, opts(staticCert{rs}))
+	for name, cfg := range map[string]*tls.Config{
+		"default TLS 1.3": {InsecureSkipVerify: true, ServerName: testHostname},
+		"TLS 1.2 both":    {InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12},
+		"Microsoft":       microsoftTLS12(),
+	} {
+		leaf, err := handshake(t, addr, cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, ok := leaf.PublicKey.(*rsa.PublicKey); !ok {
+			t.Fatalf("%s: served a %T leaf with PreferRSA", name, leaf.PublicKey)
+		}
+	}
+	ecdsaOnly := &tls.Config{InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256}}
+	if leaf, err := handshake(t, addr, ecdsaOnly); err != nil {
+		t.Fatal(err)
+	} else if _, ok := leaf.PublicKey.(*ecdsa.PublicKey); !ok {
+		t.Fatalf("served a %T leaf to an ECDSA-only client", leaf.PublicKey)
+	}
+
+	addr = serve(t, opts(notReady{}))
+	if leaf, err := handshake(t, addr, &tls.Config{InsecureSkipVerify: true}); err != nil {
+		t.Fatal(err)
+	} else if _, ok := leaf.PublicKey.(*ecdsa.PublicKey); !ok {
+		t.Fatalf("served a %T leaf with no RSA certificate ready", leaf.PublicKey)
+	}
+}
