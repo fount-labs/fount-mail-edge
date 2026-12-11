@@ -93,6 +93,11 @@ for it alongside the ECDSA one.
   the boot's name set (2 of Let's Encrypt's 5 a week), plus renewals.
 - *Later.* An `rsa` attested-key type has been requested from Tinfoil. If it ships, this key
   moves into `attested-keys`, the attestation names it directly, and the endorsement goes away.
+- *No session tickets.* Exchange Online (Microsoft 365, Outlook.com) closes the connection when
+  Go's TLS 1.3 server sends a NewSessionTicket before reading the client's Finished
+  ([golang/go#70232](https://github.com/golang/go/issues/70232), open since 2024; maddy and
+  chasquid shipped the same fix), then retries in plaintext and gets `530`. STARTTLS sets
+  `SessionTicketsDisabled`; SMTP gains nothing from resumption.
 - *RSA first (`SMTP_PREFER_RSA=1`, dev only).* Exchange Online offers TLS 1.3 with ECDSA, takes
   mail-tls's certificate, and hangs up about 160 ms later with no alert (`tls_events`, 2026-12-10),
   then retries in plaintext and gets `530`. openssl and Windows Server 2025's Schannel complete the

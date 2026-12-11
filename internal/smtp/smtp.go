@@ -438,6 +438,10 @@ func (s *Server) tlsConfig(cert *tls.Certificate, obs *handshakeObs) *tls.Config
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		MaxVersion: maxVersion,
+		// Go sends a TLS 1.3 NewSessionTicket before reading the client's Finished,
+		// and Exchange Online hangs up on it (golang/go#70232), then retries in
+		// plaintext. Senders reconnect rarely enough that resumption gains nothing.
+		SessionTicketsDisabled: true,
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			obs.sawHello(hello)
 			return nil, nil
