@@ -128,6 +128,10 @@ type Options struct {
 	// learn whether Exchange Online refuses the ECDSA chain (docs/DESIGN.md).
 	PreferRSA bool
 
+	// MaxTLS12 caps STARTTLS at TLS 1.2. Off by default; on in dev while we learn
+	// whether Exchange Online's TLS 1.3 handshake is what fails (docs/DESIGN.md).
+	MaxTLS12 bool
+
 	// TLSEvents records failed STARTTLS handshakes and plaintext mail commands
 	// refused with 530 (tlsevents.go). nil makes the server its own.
 	TLSEvents *TLSEventLog
@@ -427,8 +431,13 @@ func (s *Server) tlsConfig(cert *tls.Certificate, obs *handshakeObs) *tls.Config
 	}
 	obs.loaded = CertsLoaded{ECDSA: true, RSA: len(certs) > 1}
 	pick := pickCertificate(certs)
+	var maxVersion uint16
+	if s.opt.MaxTLS12 {
+		maxVersion = tls.VersionTLS12
+	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
+		MaxVersion: maxVersion,
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			obs.sawHello(hello)
 			return nil, nil

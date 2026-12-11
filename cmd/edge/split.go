@@ -64,6 +64,7 @@ func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr, r
 		MaxBytes:   cfg.MaxMessageBytes,
 		RSACerts:   rsaMgr,
 		PreferRSA:  config.SMTPPreferRSA(),
+		MaxTLS12:   config.SMTPMaxTLS12(),
 		TLSEvents:  events,
 	})
 	smtpLn, err := tunnelListener(cfg.GatewayPins, k, cfg.SMTPAddr)
