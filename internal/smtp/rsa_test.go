@@ -238,3 +238,27 @@ func TestPreferRSAServesRSAFirst(t *testing.T) {
 		t.Fatalf("served a %T leaf with no RSA certificate ready", leaf.PublicKey)
 	}
 }
+
+// MaxTLS12 holds a TLS 1.3 client to TLS 1.2; without it the same client gets 1.3.
+func TestMaxTLS12CapsTheVersion(t *testing.T) {
+	ec, rs := dualCerts(t)
+	for _, capped := range []bool{false, true} {
+		addr := serve(t, Options{Hostname: testHostname, Domain: testDomain, Certs: staticCert{ec}, RSACerts: staticCert{rs}, MaxTLS12: capped, Store: &captureStore{}, MaxBytes: 4096})
+		c := dial(t, addr)
+		c.send("EHLO client.example")
+		c.expect("250")
+		c.send("STARTTLS")
+		c.expect("220")
+		tc := tls.Client(c.conn, &tls.Config{InsecureSkipVerify: true, ServerName: testHostname})
+		if err := tc.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		want := uint16(tls.VersionTLS13)
+		if capped {
+			want = tls.VersionTLS12
+		}
+		if got := tc.ConnectionState().Version; got != want {
+			t.Fatalf("MaxTLS12=%v negotiated %x, want %x", capped, got, want)
+		}
+	}
+}

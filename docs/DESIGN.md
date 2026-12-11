@@ -98,6 +98,9 @@ for it alongside the ECDSA one.
   then retries in plaintext and gets `530`. openssl and Windows Server 2025's Schannel complete the
   same handshake. The switch serves the RSA certificate to every sender that can use it, to learn
   whether Exchange Online refuses the ECDSA chain (YE2 → Root YE → X2 → X1). Unset, ECDSA comes first.
+- *TLS 1.2 cap (`SMTP_MAX_TLS12=1`, dev only).* With the RSA certificate first, Exchange Online
+  still hung up the same way (2026-12-11), so the key type isn't it. This caps STARTTLS at TLS 1.2,
+  which Exchange Online also offers, to learn whether its TLS 1.3 handshake with Go is what fails.
 - *Failed handshakes.* A STARTTLS handshake that fails closes the connection with no reply,
   and Tinfoil has no container logs, so mail-front keeps the latest 32 failures and plaintext
   `530` refusals in memory (`internal/smtp/tlsevents.go`) and `GET /operator/status` publishes

@@ -82,6 +82,7 @@ func runFront() error {
 		MaxBytes:   cfg.MaxMessageBytes,
 		RSACerts:   rsaMgr,
 		PreferRSA:  config.SMTPPreferRSA(),
+		MaxTLS12:   config.SMTPMaxTLS12(),
 		TLSEvents:  tlsEvents,
 	})
 	smtpLn, err := tunnelListener(cfg.GatewayPins, k, cfg.SMTPAddr)

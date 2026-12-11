@@ -107,5 +107,8 @@ func RSAKeyDir() string { return env("RSA_TLS_KEY_DIR", "/run/fount") }
 // SMTPPreferRSA is SMTP_PREFER_RSA=1: STARTTLS offers the RSA certificate first.
 func SMTPPreferRSA() bool { return env("SMTP_PREFER_RSA", "") == "1" }
 
+// SMTPMaxTLS12 is SMTP_MAX_TLS12=1: STARTTLS negotiates TLS 1.2 at most.
+func SMTPMaxTLS12() bool { return env("SMTP_MAX_TLS12", "") == "1" }
+
 // LinkAddr is where mail-core listens for mail-front in a split edge.
 func LinkAddr() string { return env("LINK_ADDR", ":7025") }
