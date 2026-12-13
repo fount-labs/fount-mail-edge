@@ -33,7 +33,6 @@ func devVariant(t *testing.T, prod string) string {
 		"vault-b.fount.containers.tinfoil.dev", "dev-vault-b.fount.containers.tinfoil.dev",
 		"out.fountbox.com", "out.dev.fountbox.com",
 		`DKIM_SELECTOR: "f1"`, `DKIM_SELECTOR: "d1"`,
-		`RECOVERY_RP_ID: "fount.sh"`, `RECOVERY_RP_ID: "id.fount.sh"`,
 	}
 	dev := prod
 	for i := 0; i < len(pairs); i += 2 {
@@ -116,7 +115,7 @@ func TestDevVariantPasses(t *testing.T) {
 func TestFlagsDrift(t *testing.T) {
 	prod := readProd(t)
 	dev := devVariant(t, prod)
-	digest := "sha256:d3b85be26d4b6a266480a3cedf6571127729b53cc89917d6b0bf2a3f7f158b77"
+	digest := "sha256:67b2df81214f78627d0b0c6045ddf8cd281663003df84e59ba0ff144e0708f79"
 	if !strings.Contains(prod, digest) {
 		t.Fatalf("update the test: prod no longer pins %s", digest)
 	}
