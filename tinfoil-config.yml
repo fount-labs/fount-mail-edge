@@ -112,7 +112,7 @@ containers:
       timeout: 5s
       retries: 3
       start_period: 1m
-    ports: ["2525:2525", "8443:8443", "8088:8088"]
+    ports: ["2525:2525", "8088:8088"] # the gateway tunnels these and mail-core's 8080, nothing else
     # The RSA STARTTLS key (internal/rsatls), made here at the first start in a boot.
     # A named volume lives in memory, so it's gone each boot, but unlike a tmpfs it
     # outlasts a restart of the container, which then reuses the key.
@@ -124,7 +124,6 @@ containers:
       - MAIL_DOMAIN: "@fountbox.com"
       - GATEWAY_CLIENT_PINS: "b19b9c3464bb8bf70a5b15ff7085d13c65217dadf4080a3132cf8a0559f86802,66d483720439bcf18d5515135f5e9405c465c66409596b4d5c0878648150c50d" # gateways a and b; a new gateway key needs a new release
       - CORE_LINK: "mail-core:7025"
-      - CORE_API: "mail-core:8080"
 
   # Holds send-transfer and, once a vault hands it over, the send keyset (DKIM
   # and the relay client key): signs and delivers what mail-core hands it. Every

@@ -102,7 +102,22 @@ func TestSplitConfigIsolatesFront(t *testing.T) {
 			t.Errorf("mail-front has %s", k)
 		}
 	}
-	allowed := []string{"MAIL_HOSTNAMES", "BOOT_HOSTNAME_DOMAIN", "MAIL_DOMAIN", "GATEWAY_CLIENT_PINS", "CORE_LINK", "CORE_API"}
+	// The gateway tunnels SMTP and ACME to front, and mail-core's 8080. The
+	// Device API is reached through the shim only (security review 2026-12-14,
+	// F5: front's 8443 proxied it, unused).
+	if got, _ := yamlField(front, "ports"); got != `["2525:2525", "8088:8088"]` {
+		t.Errorf("mail-front ports %s", got)
+	}
+	tmpl := readFile(t, "../../gateway/template.yml")
+	for _, fwd := range []string{"-L 127.0.0.1:2526:2525", "-L 127.0.0.1:2580:8088", "-L 127.0.0.1:2508:8080"} {
+		if !strings.Contains(tmpl, fwd) {
+			t.Errorf("gateway doesn't tunnel %s", fwd)
+		}
+	}
+	if n := strings.Count(tmpl, "-L 127.0.0.1:"); n != 3 {
+		t.Errorf("gateway tunnels %d ports, want 3", n)
+	}
+	allowed := []string{"MAIL_HOSTNAMES", "BOOT_HOSTNAME_DOMAIN", "MAIL_DOMAIN", "GATEWAY_CLIENT_PINS", "CORE_LINK"}
 	for k := range envOf(front) {
 		if !slices.Contains(allowed, k) {
 			t.Errorf("mail-front sets %s", k)
@@ -398,8 +413,8 @@ func keyPEM(t *testing.T, k *ecdsa.PrivateKey) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
-// mail-front forwards only the Device API's routes to core, not /operator, and
-// the challenge port only challenge GETs, not the link API.
+// mail-front forwards the challenge port's challenge GETs to core, and not the
+// link API.
 func TestFrontForwardsOnlyWhatItShould(t *testing.T) {
 	var hits []string
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -407,20 +422,6 @@ func TestFrontForwardsOnlyWhatItShould(t *testing.T) {
 	}))
 	defer core.Close()
 	host := strings.TrimPrefix(core.URL, "http://")
-
-	api := deviceAPIProxy(host)
-	for path, want := range map[string]int{"/operator/status": http.StatusNotFound, "/link/put": http.StatusNotFound} {
-		rec := httptest.NewRecorder()
-		api.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
-		if rec.Code != want {
-			t.Errorf("device API port %s answered %d", path, rec.Code)
-		}
-	}
-	rec := httptest.NewRecorder()
-	api.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mail", nil))
-	if rec.Code != http.StatusOK {
-		t.Errorf("device API port GET /mail answered %d", rec.Code)
-	}
 
 	acme := link.ChallengeOnly(proxyTo(host))
 	for _, c := range []struct {

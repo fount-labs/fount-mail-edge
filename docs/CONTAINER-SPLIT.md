@@ -56,7 +56,7 @@ vault release and held upgrades of both vaults.
 ## Proposed layout
 
 ```
-          tunnel 2525/8443/8088                    shim :8080
+          tunnel 2525/8088                         shim :8080
 gateway ────────────────────────▶ mail-front      Tinfoil shim ─────▶ mail-core
                                   keys: mail-tls                       keys: transfer, mail-sign
                                   net: frontlink                       attestation: true
@@ -76,7 +76,7 @@ gateway ────────────────────────
   in-memory volume `/run/fount`, which no other container mounts; see DESIGN.md §5), and
   nothing from the vault. It terminates gateway mutual TLS
   on the tunnel ports, speaks SMTP including STARTTLS, forwards ACME HTTP-01 requests, and passes
-  each message and each RCPT check to `mail-core`. It has no egress: its only network is `frontlink`. It serves the challenge and Device API ports by forwarding to core.
+  each message and each RCPT check to `mail-core`. It has no egress: its only network is `frontlink`. It serves the challenge port by forwarding to core. The Device API is reached through the shim only; front's 8443 forwarded it until v0.16.0, unused.
   This is the code that parses hostile input from the internet, so it's the one that most needs
   to be away from the keys.
 - **`mail-core`** holds `transfer`, `mail-sign`, the mail keyset and the S3 credentials. It runs
@@ -104,7 +104,6 @@ any keyset, S3, ACME, tunnel or link setting (`config.SendForbidden`).
 | front → core | `POST /link/rcpt`, `POST /link/put`, `POST /link/csr`, `GET /link/cert?have=` | `put` carries the plaintext message, which front already saw when it terminated TLS. Core seals it. `have` tells core which leaf front holds, which core's `/ready` waits for |
 | front → core | `POST /link/rsa/csr`, `GET /link/rsa/cert` | The RSA key's CSR with `mail-tls`'s endorsement (JSON, `"v": 1`), and its chain. `/ready` doesn't wait on these |
 | front → core | the tunnelled challenge port, forwarded | Only `GET /` and `GET /.well-known/acme-challenge/…`; `/link/` is never reachable from outside |
-| front → core | the Device API's TLS port, forwarded | Only `deviceapi.Routes()`; `/operator` stays shim-only |
 | core → send | `POST /link/send`, `GET /link/send/status` | `send` carries `from`, `recipients` and the raw message. Send answers with per-recipient results, or 503 while sending is off. `status` is `on` or `off: <why>`, with the held send keyset's commitment |
 | core → send | `POST /link/dns/txt` | One DKIM key record for core's sender check, over send's DoH. Only DKIM key names (`sendercheck.ValidKeyName`); 503 until send has an outbox. Core has no DNS of its own |
 

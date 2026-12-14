@@ -19,13 +19,11 @@ type Front struct {
 	AttestedKeyDir    string
 	RSAKeyDir         string // where mail-front keeps its per-boot RSA STARTTLS key (internal/rsatls)
 	SMTPAddr          string
-	DeviceAPIAddr     string
 	HealthAddr        string
 	ACMEChallengeAddr string
 	MaxMessageBytes   int64
 	GatewayPins       []gatewaytls.Pin
 	CoreLink          string // host:port of mail-core's link listener
-	CoreAPI           string // host:port of mail-core's Device API (its shim port)
 	Dev               bool
 }
 
@@ -63,12 +61,10 @@ func LoadFront() (*Front, error) {
 		AttestedKeyDir:    env("ATTESTED_KEY_DIR", "/run/tinfoil/keys"),
 		RSAKeyDir:         RSAKeyDir(),
 		SMTPAddr:          env("SMTP_ADDR", ":2525"),
-		DeviceAPIAddr:     env("DEVICE_API_ADDR", ":8443"),
 		HealthAddr:        HealthAddr(),
 		ACMEChallengeAddr: env("ACME_CHALLENGE_ADDR", ":8088"),
 		MaxMessageBytes:   defaultMaxMessageBytes,
 		CoreLink:          os.Getenv("CORE_LINK"),
-		CoreAPI:           os.Getenv("CORE_API"),
 		Dev:               dev,
 	}
 	if v := os.Getenv("MAX_MESSAGE_BYTES"); v != "" {
@@ -84,10 +80,8 @@ func LoadFront() (*Front, error) {
 	if err := checkBootDomain(f.BootDomain, f.MailHostnames); err != nil {
 		return nil, err
 	}
-	for name, v := range map[string]string{"CORE_LINK": f.CoreLink, "CORE_API": f.CoreAPI} {
-		if _, _, err := net.SplitHostPort(v); err != nil {
-			return nil, fmt.Errorf("%s must be mail-core's host:port: %w", name, err)
-		}
+	if _, _, err := net.SplitHostPort(f.CoreLink); err != nil {
+		return nil, fmt.Errorf("CORE_LINK must be mail-core's host:port: %w", err)
 	}
 	if v := os.Getenv("GATEWAY_CLIENT_PINS"); v != "" || !dev {
 		pins, err := gatewaytls.ParsePins(v)
