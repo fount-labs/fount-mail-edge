@@ -115,7 +115,7 @@ func TestDevVariantPasses(t *testing.T) {
 func TestFlagsDrift(t *testing.T) {
 	prod := readProd(t)
 	dev := devVariant(t, prod)
-	digest := "sha256:67b2df81214f78627d0b0c6045ddf8cd281663003df84e59ba0ff144e0708f79"
+	digest := "sha256:22561a1651621c03b3d9e35fbb45ef9ceed1a6ece8acaa4cd5e22ca674d4c697"
 	if !strings.Contains(prod, digest) {
 		t.Fatalf("update the test: prod no longer pins %s", digest)
 	}
