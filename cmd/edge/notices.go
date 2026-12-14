@@ -37,7 +37,7 @@ func startNotices(ctx context.Context, cfg *config.Config, out send.Transmitter,
 		log.Printf("edge: owner notices queued, not sent: %v", err)
 		return false
 	}
-	go notice.Run(ctx, q, m, cfg.MailDomain, notice.DrainEvery)
+	go notice.Run(ctx, q, m, notice.DrainEvery)
 	log.Printf("edge: owner notices on")
 	return true
 }

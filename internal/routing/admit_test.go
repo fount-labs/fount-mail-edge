@@ -164,11 +164,11 @@ func TestAgentCheckErrorsAreTemporary(t *testing.T) {
 }
 
 // The base address isn't an agent and keeps today's behaviour, and the gate has
-// no view on addresses nobody holds or on proof replies.
+// no view on addresses nobody holds.
 func TestNonAgentsAreNotGated(t *testing.T) {
 	f, _ := agentFixture(t)
 	stranger := signedMail("mallory@example.org", "smith@fountbox.com", "example.org")
-	for _, rcpt := range []string{"smith@fountbox.com", "smith+t@fountbox.com", "nobody@fountbox.com", "fount+abc@fountbox.com"} {
+	for _, rcpt := range []string{"smith@fountbox.com", "smith+t@fountbox.com", "nobody@fountbox.com"} {
 		if err := f.s.AdmitSender(context.Background(), rcpt, stranger); err != nil {
 			t.Fatalf("%s: %v", rcpt, err)
 		}

@@ -143,8 +143,10 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   worker sends (`fm.<26>.<token>@<domain>`), and the edge doesn't read those either: it holds no
   token key. A Cloud worker's tokens are a MAC under a key only the Cloud coordinator holds,
   apart from the address keys (decision 25), so rotating the address signing key never touches
-  them and a removed admin's copy of an old signing seed can't forge one. `fount+<token>@` is the exception: it's a
-  reply to an owner-proof mail an earlier release sent, never mail for a mailbox.
+  them and a removed admin's copy of an old signing seed can't forge one. `fount@` is reserved and
+  isn't a mailbox, so `fount+<anything>@` is unknown. It once took replies to an owner-proof
+  mail, which proved only that the mail reached someone, under a token key Fount holds; v0.16.0
+  removed it (security review 2026-12-14, M7).
 - Each message is stored whole, sealed with HPKE to the address's key, with the envelope inside
   the encryption: the sender, the recipient, the sending server's IP, and its HELO name, so the
   broker can check SPF. `250` comes only after S3 confirms the write.
@@ -170,7 +172,7 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   `*.gappssmtp.com`) fails the proof and uses a personal address instead (fount
   `owner-signer-confirmation.md`). A check that couldn't run, or a DNS failure on one of the owner's
   signatures, gets `451` so the sender retries. Exempt: the handle's own address (the base,
-  not an agent, unless it's under the coordinator, which runs jobs from it) and `fount+<token>` proof replies. A reply to a connect mail gets no
+  not an agent, unless it's under the coordinator, which runs jobs from it). A reply to a connect mail gets no
   exemption: its In-Reply-To proves nothing about who sent it.
 - **A paused agent refuses its owners' mail** with `550 5.7.1 This agent is paused.`, after
   the owner check, so a stranger still gets the owners 550 and can't tell it's paused. Paused
@@ -223,9 +225,9 @@ counts as well. A recorded signer is kept as a keyed hash beside the owner. An e
 domain clears it, any other domain sets it, and an owner listed with no entry keeps what's
 recorded, so a Desktop push that can't see a signer the coordinator recorded doesn't wipe it.
 Taking an owner off the list drops their signer with the rest of their state. A signer for an address not in `owners`, or one
-that isn't a lowercase domain, is 400 and nothing changes. New owners are mailed nothing; a
-"Reply to turn on email updates" mail an earlier release queued still sends, and its reply still
-proves. `/send` to an address that isn't an owner is 403 `not_owner`, and to an owner not yet
+that isn't a lowercase domain, is 400 and nothing changes. New owners are mailed nothing. A
+"Reply to turn on email updates" mail an earlier release queued is dropped unsent, and a reply to
+one proves nothing. `/send` to an address that isn't an owner is 403 `not_owner`, and to an owner not yet
 proved 403 `not_proven`, each `{"error": "...", "code": "..."}`.
 
 ### Cloud coordinator

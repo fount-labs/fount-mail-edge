@@ -264,7 +264,6 @@ func run(m mode) error {
 	)
 	if rt != nil { // nil in dev (discard store, no routing)
 		resolver = deviceapi.NewKeyResolver(rt)
-		smtpStore = rt.ProofIntake(st) // owner-proof replies record the proof and aren't stored (§10)
 		recipients = rt
 		provisioner = rt
 		mutator = rt

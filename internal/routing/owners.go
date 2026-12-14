@@ -4,18 +4,12 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/fount-labs/fount-mail-edge/internal/smtp"
-	"github.com/fount-labs/fount-mail-edge/internal/store"
 )
 
 // Owners from M3 (design §10, §14). The owner list is only what the licensee's
@@ -27,9 +21,10 @@ import (
 // Every proved owner hears about a new one, because the closed app does pairing
 // and a bad build could pair an attacker.
 //
-// One older proof still works this release: a reply to a "Reply to turn on email
-// updates" mail, whose reply address carries an edge token. New owners no longer
-// get one, but a token already mailed still proves its owner.
+// The older proof, a reply to a "Reply to turn on email updates" mail whose
+// address carried an edge token, is gone: the token proved only that the mail
+// reached someone, not who, and Fount holds its key (security review 2026-12-14,
+// M7). Such mail still queued is dropped unsent (moot).
 //
 // The state is the license's, so it lives on the handle's record: a new worker
 // copies the first worker's owners, and copying one isn't a new owner. Each
@@ -44,20 +39,11 @@ import (
 
 const (
 	ownerAddressInfo = "fount-mail-edge/v1/owner-addresses"
-	ownerProofInfo   = "fount-mail-edge/v1/owner-proof"
 
 	// MaxNotices bounds a license's queued owner mail. A full queue refuses owner
 	// changes rather than drop a security notice.
 	MaxNotices = 256
-
-	// ProofLocalPart is the reply address's local part, before "+<token>". It's a
-	// reserved name (§4), so no handle can take it, and handles can't hold "+".
-	ProofLocalPart = "fount"
-
-	proofTokenBytes = 16 // 128 bits, as §10 asks of the pairing token
 )
-
-var proofEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
 // ErrSender means a routing request's senders name an address that isn't one of
 // its owners (400).
@@ -92,9 +78,8 @@ func (o Owner) clone() Owner {
 type NoticeKind string
 
 const (
-	// NoticeOwnerProof is the one fixed mail to a new owner: "Reply to turn on
-	// email updates", with the reply address from PendingNotice.ReplyTo. It's no
-	// longer queued; one queued by an earlier release still sends.
+	// NoticeOwnerProof was the "Reply to turn on email updates" mail an older
+	// release queued for a new owner. One still queued is moot, and dropped.
 	NoticeOwnerProof NoticeKind = "owner-proof"
 	// NoticeNewOwner tells a proved owner that About was added.
 	NoticeNewOwner NoticeKind = "new-owner"
@@ -318,8 +303,7 @@ func (s *Store) planOwners(root, m *Mailbox, hashes [][]byte, addrs map[string]s
 		}
 	}
 	for _, n := range root.Notices {
-		// A proof mail to someone no longer an owner is moot. Other notices stay.
-		if n.Kind == NoticeOwnerProof && !present[string(n.ToHash)] {
+		if moot(root, n) {
 			changed = true
 			continue
 		}
@@ -388,119 +372,15 @@ func (s *Store) OwnerProven(mailboxID, ownerHash []byte) bool {
 	return false
 }
 
-// proofToken is the token in a new owner's reply address. It's derived, not
-// stored, so the queued proof mail and the inbound check agree without keeping a
-// secret in routing data, and re-adding an owner gives a new one.
-func (s *Store) proofToken(root []byte, o Owner) string {
-	mac := hmac.New(sha256.New, s.proofKey)
-	mac.Write(root)
-	mac.Write(o.Hash)
-	var t [8]byte
-	binary.BigEndian.PutUint64(t[:], uint64(o.AddedAt))
-	mac.Write(t[:])
-	return proofEncoding.EncodeToString(mac.Sum(nil)[:proofTokenBytes])
-}
-
-// proofTag returns the token of a "fount+<token>@…" recipient. Every such
-// recipient is a proof reply, matched or not, so none reaches a mailbox. The
-// domain is SMTP's to check.
-func proofTag(recipient string) (string, bool) {
-	local, _, ok := strings.Cut(normalize(recipient), "@")
-	if !ok {
-		return "", false
-	}
-	return strings.CutPrefix(local, ProofLocalPart+"+")
-}
-
-// findProof finds the owner a proof token belongs to. It checks every license's
-// owners, which is fine at this scale and runs only for "fount+" recipients,
-// whose misses SMTP rate limits like any other. Caller holds s.mu.
-func (s *Store) findProof(tag string) (*Mailbox, int, bool) {
-	for _, r := range s.data.Mailboxes {
-		if len(r.Root) > 0 {
-			continue
-		}
-		for i, o := range r.OwnerState {
-			if hmac.Equal([]byte(s.proofToken(r.MailboxID, o)), []byte(tag)) {
-				return r, i, true
-			}
-		}
-	}
-	return nil, 0, false
-}
-
-// proofStatus is RCPT's answer for a proof reply address. A token that's already
-// been used still accepts, so a second reply doesn't bounce.
-func (s *Store) proofStatus(tag string) smtp.RecipientStatus {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, _, ok := s.findProof(tag); ok {
-		return smtp.RecipientAccepting
-	}
-	return smtp.RecipientUnknown
-}
-
-// Prove records that the owner behind a proof reply address reads it. It reports
-// false if the token matches no owner.
-func (s *Store) Prove(ctx context.Context, recipient string) (bool, error) {
-	tag, ok := proofTag(recipient)
-	if !ok {
-		return false, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.refresh(ctx); err != nil {
-		return false, err
-	}
-	root, i, ok := s.findProof(tag)
-	if !ok {
-		return false, nil
-	}
-	if root.OwnerState[i].ProvedAt > 0 {
-		return true, nil
-	}
-	now := s.now().Unix()
-	err := s.update(ctx, []*Mailbox{root}, func(r *Mailbox) {
-		state := slices.Clone(r.OwnerState)
-		state[i].ProvedAt = now
-		r.OwnerState = state
-	})
-	return err == nil, err
-}
-
-// ProofIntake wraps SMTP's store so a reply to a proof mail records the proof
-// and is then dropped: it's an answer to the edge, not mail for the worker, and
-// storing it would start a job. Everything else goes to next.
-func (s *Store) ProofIntake(next smtp.Storer) smtp.Storer { return proofIntake{s, next} }
-
-type proofIntake struct {
-	s    *Store
-	next smtp.Storer
-}
-
-func (p proofIntake) Put(ctx context.Context, env store.Envelope, raw []byte) (string, error) {
-	if _, ok := proofTag(env.Recipient); !ok {
-		return p.next.Put(ctx, env, raw)
-	}
-	switch ok, err := p.s.Prove(ctx, env.Recipient); {
-	case err != nil:
-		return "", err
-	case !ok:
-		return "", store.ErrNoRecipient
-	}
-	return "owner-proof", nil
-}
-
 // --- the notice queue's send seam -----------------------------------------
 
 // PendingNotice is a queued notice, opened for sending.
 type PendingNotice struct {
-	ID      string
-	Kind    NoticeKind
-	To      string // the owner to mail
-	About   string // NoticeNewOwner: the owner who was added
-	ReplyTo string // NoticeOwnerProof: the reply address that proves the owner
-	Worker  []byte // the record whose owner list changed
+	ID     string
+	Kind   NoticeKind
+	To     string // the owner to mail
+	About  string // NoticeNewOwner: the owner who was added
+	Worker []byte // the record whose owner list changed
 }
 
 // NoticeMailer sends one owner notice. internal/notice implements it on the send
@@ -516,10 +396,9 @@ type NoticeMailer interface {
 // it queued for a later pass.
 var ErrNoticeUndeliverable = errors.New("routing: owner notice undeliverable")
 
-// PendingNotices lists every queued notice, oldest first per license. domain is
-// the mail domain, such as "@fountbox.com", for proof reply addresses. A proof
-// mail to an owner who has since proved is left out.
-func (s *Store) PendingNotices(domain string) ([]PendingNotice, error) {
+// PendingNotices lists every queued notice, oldest first per license, leaving out
+// moot ones.
+func (s *Store) PendingNotices() ([]PendingNotice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []PendingNotice
@@ -541,25 +420,15 @@ func (s *Store) PendingNotices(domain string) ([]PendingNotice, error) {
 					return nil, err
 				}
 			}
-			if n.Kind == NoticeOwnerProof {
-				i := slices.IndexFunc(r.OwnerState, func(o Owner) bool { return hmac.Equal(o.Hash, n.ToHash) })
-				p.ReplyTo = ProofLocalPart + "+" + s.proofToken(r.MailboxID, r.OwnerState[i]) + domain
-			}
 			out = append(out, p)
 		}
 	}
 	return out, nil
 }
 
-// moot reports whether a queued notice no longer needs sending: a proof mail to
-// someone who has proved, or who is no longer an owner. Caller holds s.mu.
-func moot(root *Mailbox, n Notice) bool {
-	if n.Kind != NoticeOwnerProof {
-		return false
-	}
-	i := slices.IndexFunc(root.OwnerState, func(o Owner) bool { return hmac.Equal(o.Hash, n.ToHash) })
-	return i < 0 || root.OwnerState[i].ProvedAt > 0
-}
+// moot reports whether a queued notice no longer needs sending: a proof mail,
+// whose reply no longer proves anything. Caller holds s.mu.
+func moot(_ *Mailbox, n Notice) bool { return n.Kind == NoticeOwnerProof }
 
 // NoticeSent removes a notice from the queue once it's sent.
 func (s *Store) NoticeSent(ctx context.Context, id string) error {
@@ -599,12 +468,12 @@ type DrainResult struct {
 // leaves it queued, so one owner's broken domain never holds up another's
 // notice. Moot proof mails are cleared first. The error is a storage failure or
 // ctx ending; a notice whose removal failed is sent again on a later pass.
-func (s *Store) DrainNotices(ctx context.Context, m NoticeMailer, domain string) (DrainResult, error) {
+func (s *Store) DrainNotices(ctx context.Context, m NoticeMailer) (DrainResult, error) {
 	var res DrainResult
 	if err := s.removeNotices(ctx, moot); err != nil {
 		return res, err
 	}
-	pending, err := s.PendingNotices(domain)
+	pending, err := s.PendingNotices()
 	if err != nil {
 		return res, err
 	}

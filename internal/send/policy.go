@@ -28,8 +28,8 @@ type Directory interface {
 	Snapshot(mailboxID []byte) (routing.Mailbox, bool)
 }
 
-// ProofChecker reports whether the edge itself has seen an owner answer the
-// "Reply to turn on email updates" mail (§10), and the new-owner wait is over.
+// ProofChecker reports whether the edge itself has seen an owner's proof, their
+// own signed mail to the worker (§10, routing/signers.go).
 // routing.Store.OwnerProven implements it.
 type ProofChecker func(mailboxID, ownerHash []byte) bool
 

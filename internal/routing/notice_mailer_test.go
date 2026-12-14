@@ -4,15 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"strings"
 	"testing"
 
 	"github.com/fount-labs/fount-mail-edge/internal/dkim"
 	"github.com/fount-labs/fount-mail-edge/internal/header"
 	"github.com/fount-labs/fount-mail-edge/internal/notice"
 	"github.com/fount-labs/fount-mail-edge/internal/send"
-	"github.com/fount-labs/fount-mail-edge/internal/smtp"
-	"github.com/fount-labs/fount-mail-edge/internal/store"
 )
 
 type recordingDeliverer struct {
@@ -29,9 +26,8 @@ func (d *recordingDeliverer) Deliver(_ context.Context, _ string, rcpts []string
 	return out
 }
 
-// The queue, notice.Mailer and an owner's reply together: a proof mail an earlier
-// edge queued goes out once, its Reply-To proves the owner, and a dead domain
-// doesn't stay queued.
+// The queue and notice.Mailer together: a proved owner hears of a new one, in a
+// mail with nothing to reply to, and a dead domain doesn't stay queued.
 func TestOwnerNoticesThroughTheMailer(t *testing.T) {
 	f := newOwnerFixture(t)
 	ctx := context.Background()
@@ -48,29 +44,22 @@ func TestOwnerNoticesThroughTheMailer(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.set(t, f.id, 1, "jane@example.com")
-	f.queueProofMail(t, "jane@example.com")
-	if r, err := f.s.DrainNotices(ctx, m, "@fountbox.com"); err != nil || r.Sent != 1 {
+	f.prove(t, "jane@example.com")
+	f.set(t, f.id, 2, "jane@example.com", "bob@example.com")
+	if r, err := f.s.DrainNotices(ctx, m); err != nil || r.Sent != 1 {
 		t.Fatalf("drain: %+v %v", r, err)
 	}
 	fields, _, err := header.Split(d.msgs[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	replyTo := strings.Trim(strings.TrimSpace(header.Get(fields, "reply-to")[0].Value()), "<>")
-	next := &countingStorer{}
-	if _, err := f.s.ProofIntake(next).Put(ctx, store.Envelope{Recipient: replyTo}, []byte("yes")); err != nil {
-		t.Fatalf("proof reply to the sent Reply-To: %v", err)
-	}
-	if !f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
-		t.Fatal("replying to the sent proof mail didn't prove the owner")
-	}
-	if st, _ := f.s.Status(ctx, replyTo); st != smtp.RecipientAccepting {
-		t.Fatal("reply address stopped accepting")
+	if len(header.Get(fields, "reply-to")) != 0 {
+		t.Fatal("a notice has a Reply-To")
 	}
 
 	d.status = send.Permanent
-	f.set(t, f.id, 2, "jane@example.com", "bob@dead.example")
-	if r, err := f.s.DrainNotices(ctx, m, "@fountbox.com"); err != nil || r.Dropped != 1 {
+	f.set(t, f.id, 3, "jane@example.com", "bob@example.com", "carol@example.com")
+	if r, err := f.s.DrainNotices(ctx, m); err != nil || r.Dropped != 1 {
 		t.Fatalf("drain to a dead domain: %+v %v", r, err)
 	}
 	if ns := pending(t, f.s); len(ns) != 0 {

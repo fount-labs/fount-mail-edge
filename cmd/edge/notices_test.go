@@ -15,7 +15,7 @@ type countingQueue struct {
 	passes int
 }
 
-func (q *countingQueue) DrainNotices(context.Context, routing.NoticeMailer, string) (routing.DrainResult, error) {
+func (q *countingQueue) DrainNotices(context.Context, routing.NoticeMailer) (routing.DrainResult, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.passes++
