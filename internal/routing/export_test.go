@@ -8,10 +8,10 @@ import (
 	"slices"
 )
 
-// QueueProofMail queues the "Reply to turn on email updates" mail to owner, as
-// an edge before the no-connect release did for every new owner, so the tests
-// can check one already queued still sends and its reply still proves.
-func QueueProofMail(s *Store, mailboxID []byte, owner string) error {
+// QueueNotice queues a notice of kind to owner directly: NoticeOwnerProof as an
+// edge before the no-connect release did for every new owner, so the tests can
+// check one still queued is dropped unsent.
+func QueueNotice(s *Store, mailboxID []byte, kind NoticeKind, owner string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.data.Mailboxes[hex.EncodeToString(mailboxID)]
@@ -28,9 +28,18 @@ func QueueProofMail(s *Store, mailboxID []byte, owner string) error {
 	if _, err := rand.Read(id); err != nil {
 		return err
 	}
-	n := Notice{ID: hex.EncodeToString(id), Kind: NoticeOwnerProof, ToHash: h, To: root.OwnerState[i].Sealed,
+	n := Notice{ID: hex.EncodeToString(id), Kind: kind, ToHash: h, To: root.OwnerState[i].Sealed,
 		Worker: slices.Clone(mailboxID), CreatedAt: s.now().Unix()}
 	return s.update(context.Background(), []*Mailbox{root}, func(r *Mailbox) {
 		r.Notices = append(slices.Clone(r.Notices), n)
 	})
+}
+
+// WriteCoordinator records c as is, unchecked, the way an older release or
+// anything else holding the routing data key could.
+func WriteCoordinator(s *Store, c Coordinator) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.Coordinator = &c
+	return s.persist(context.Background())
 }

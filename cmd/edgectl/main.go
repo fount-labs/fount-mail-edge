@@ -24,8 +24,8 @@ const usage = `usage:
   edgectl status    -edge HOST   (routing state, ACME account URL, sending state, failed STARTTLS; no key needed)
   edgectl init      -edge HOST -operator-key FILE
   edgectl provision -edge HOST -operator-key FILE -role abuse|postmaster -keys FILE
-  edgectl restore   -edge HOST -operator-key FILE -backup FILE [-boot-record FILE]
-                    [-skip-sequences N] [-write] [-replace]
+  edgectl restore   -edge HOST -operator-key FILE -backup FILE
+                    [-skip-sequences N] [-write] [-replace]   (into an edge with no object, or an unreadable one)
 `
 
 func main() {
@@ -39,10 +39,9 @@ func main() {
 	role := fs.String("role", "", "abuse or postmaster")
 	keysPath := fs.String("keys", "", "JSON file of the mailbox's public keys, with POST /mailbox's field names")
 	backup := fs.String("backup", "", "a backup object downloaded from the routing backup bucket")
-	bootRecord := fs.String("boot-record", "", "the signing boot's record, if edge/boots no longer has it")
 	skip := fs.Uint64("skip-sequences", 0, "move every sequence counter forward by this much")
 	write := fs.Bool("write", false, "install the backup; without this, only verify it")
-	replace := fs.Bool("replace", false, "allow replacing an existing routing object")
+	replace := fs.Bool("replace", false, "allow replacing a routing object the edge can't read")
 	outDir := fs.String("out", "", "directory for a role's key files, outside any repo")
 	fs.Parse(os.Args[2:])
 	if os.Args[1] == "role-keygen" {
@@ -79,10 +78,7 @@ func main() {
 		}
 	case "restore":
 		p := operator.RestorePayload{SkipSequences: *skip, Write: *write, Replace: *replace}
-		if p.Backup, err = readFile(*backup, "-backup"); err == nil && *bootRecord != "" {
-			p.BootRecord, err = os.ReadFile(*bootRecord)
-		}
-		if err == nil {
+		if p.Backup, err = readFile(*backup, "-backup"); err == nil {
 			out, err = do(ctx, c, operator.OpRestore, p)
 		}
 	default:

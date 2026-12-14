@@ -1,5 +1,5 @@
-// Package notice sends the edge's owner notices (design §10, §14): the "Reply to
-// turn on email updates" proof mail, and the new-owner and owner-removed notices.
+// Package notice sends the edge's owner notices (design §10, §14): the new-owner
+// and owner-removed notices.
 // They queue in routing data (routing.Notice); Mailer is routing.NoticeMailer on
 // top of the send path, so a notice gets the same DKIM keys, the same validated
 // TLS and the same locked relay as POST /send.
@@ -9,10 +9,9 @@
 //
 // Decisions (2026-11-11, **proposed**, like every other limit here):
 //
-//   - From is fount@<domain>, the reserved name the proof reply address already
-//     uses (routing.ProofLocalPart). It isn't a mailbox, so a reply to anything
-//     but a proof mail is refused at RCPT. It is the envelope sender too, so the
-//     DKIM d= and the From domain align (DMARC).
+//   - From is fount@<domain>, a reserved name (fromLocalPart). It isn't a
+//     mailbox, so a reply is refused at RCPT. It is the envelope sender too, so
+//     the DKIM d= and the From domain align (DMARC).
 //   - Notices don't spend, and aren't blocked by, a worker's or a license's
 //     POST /send caps. Security notices go out in every mode and through a pause
 //     (§8, §14), and a device that spent its send budget mustn't be able to add
@@ -46,6 +45,9 @@ import (
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
 	"github.com/fount-labs/fount-mail-edge/internal/send"
 )
+
+// fromLocalPart is reserved (deviceapi's reserved names), so no handle has it.
+const fromLocalPart = "fount"
 
 const (
 	PerLicensePerDay = 50
@@ -131,7 +133,7 @@ func New(o Options) (*Mailer, error) {
 	}
 	return &Mailer{
 		domain:  domain,
-		from:    routing.ProofLocalPart + "@" + domain,
+		from:    fromLocalPart + "@" + domain,
 		out:     out,
 		license: o.License,
 		limit:   limit.PerWindow(float64(per), 24*time.Hour),
@@ -216,8 +218,8 @@ func (m *Mailer) forget(id string) {
 	m.mu.Unlock()
 }
 
-// prune drops retry state for notices the queue no longer offers, such as a proof
-// mail made moot by a reply. Caller holds m.mu.
+// prune drops retry state for notices the queue no longer offers. Caller holds
+// m.mu.
 func (m *Mailer) prune(now time.Time) {
 	for id, t := range m.tries {
 		if now.Sub(t.first) > 2*GiveUp {
@@ -228,9 +230,9 @@ func (m *Mailer) prune(now time.Time) {
 
 // Run drains q through m at once and then every interval, until ctx ends. Only
 // counts reach the log.
-func Run(ctx context.Context, q Queue, m routing.NoticeMailer, domain string, every time.Duration) {
+func Run(ctx context.Context, q Queue, m routing.NoticeMailer, every time.Duration) {
 	pass := func() {
-		r, err := q.DrainNotices(ctx, m, domain)
+		r, err := q.DrainNotices(ctx, m)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("notice: drain failed: %v", err)
 		}
@@ -253,7 +255,7 @@ func Run(ctx context.Context, q Queue, m routing.NoticeMailer, domain string, ev
 
 // Queue is the notice queue in routing data. routing.Store implements it.
 type Queue interface {
-	DrainNotices(ctx context.Context, m routing.NoticeMailer, domain string) (routing.DrainResult, error)
+	DrainNotices(ctx context.Context, m routing.NoticeMailer) (routing.DrainResult, error)
 }
 
 var _ Queue = (*routing.Store)(nil)
@@ -265,14 +267,8 @@ func (m *Mailer) message(n routing.PendingNotice, now time.Time) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	var subject, body, replyTo string
+	var subject, body string
 	switch n.Kind {
-	case routing.NoticeOwnerProof:
-		if replyTo, err = plainAddress(n.ReplyTo); err != nil {
-			return nil, fmt.Errorf("reply address: %w", err)
-		}
-		subject = "Reply to turn on email updates"
-		body = proofBody
 	case routing.NoticeNewOwner:
 		about, err := plainAddress(n.About)
 		if err != nil {
@@ -294,9 +290,6 @@ func (m *Mailer) message(n routing.PendingNotice, now time.Time) ([]byte, error)
 	field := func(name, value string) { b.WriteString(name + ": " + value + "\r\n") }
 	field("From", "Fount Mail <"+m.from+">")
 	field("To", "<"+to+">")
-	if replyTo != "" {
-		field("Reply-To", "<"+replyTo+">")
-	}
 	field("Subject", subject)
 	field("Date", now.UTC().Format(time.RFC1123Z))
 	field("Message-ID", "<"+hex.EncodeToString(id)+"@"+m.domain+">")
@@ -336,20 +329,10 @@ func plainAddress(a string) (string, error) {
 	return strings.ToLower(a), nil
 }
 
-const proofBody = `Someone using Fount listed this address as an owner of their Fount
-workers.
-
-To turn on email updates from those workers, reply to this email. The
-reply doesn't need any text.
-
-If you don't know why you got this, ignore it. Fount Mail sends this
-address nothing else unless you reply.
-`
-
 const newOwnerBody = `%s was added as an owner of the Fount workers you own.
 
-Once they reply to their own confirmation email, they will get email
-from those workers.
+Once they email one of those workers from their own address, they will
+get email from them.
 
 If you didn't expect this, check the workers' owners in the Fount app,
 or ask whoever runs them.

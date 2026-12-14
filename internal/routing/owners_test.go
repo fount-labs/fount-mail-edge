@@ -15,7 +15,6 @@ import (
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
 	"github.com/fount-labs/fount-mail-edge/internal/sendercheck"
 	"github.com/fount-labs/fount-mail-edge/internal/smtp"
-	"github.com/fount-labs/fount-mail-edge/internal/store"
 )
 
 type clock struct{ t time.Time }
@@ -56,7 +55,7 @@ func (f *ownerFixture) set(t *testing.T, id []byte, version uint64, owners ...st
 
 func pending(t *testing.T, s *routing.Store) []routing.PendingNotice {
 	t.Helper()
-	n, err := s.PendingNotices("@fountbox.com")
+	n, err := s.PendingNotices()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,38 +106,10 @@ func check(change func(*sendercheck.Verdict)) []byte {
 	return b
 }
 
-// proveByToken replies to a proof mail an earlier edge queued, through SMTP's
-// store, the way intake does.
-func (f *ownerFixture) proveByToken(t *testing.T, owner string) {
-	t.Helper()
-	n, ok := find(pending(t, f.s), routing.NoticeOwnerProof, owner)
-	if !ok {
-		t.Fatalf("no proof mail queued for %s", owner)
-	}
-	if st, _ := f.s.Status(context.Background(), n.ReplyTo); st != smtp.RecipientAccepting {
-		t.Fatalf("RCPT %s: %v, want accepting", n.ReplyTo, st)
-	}
-	next := &countingStorer{}
-	id, err := f.s.ProofIntake(next).Put(context.Background(), store.Envelope{Recipient: n.ReplyTo}, []byte("yes"))
-	if err != nil || id != "owner-proof" {
-		t.Fatalf("proof reply: %q %v", id, err)
-	}
-	if next.n != 0 {
-		t.Fatal("a proof reply was stored as mail")
-	}
-}
-
-type countingStorer struct{ n int }
-
-func (c *countingStorer) Put(context.Context, store.Envelope, []byte) (string, error) {
-	c.n++
-	return "stored", nil
-}
-
-func (f *ownerFixture) queueProofMail(t *testing.T, owners ...string) {
+func (f *ownerFixture) queue(t *testing.T, kind routing.NoticeKind, owners ...string) {
 	t.Helper()
 	for _, o := range owners {
-		if err := routing.QueueProofMail(f.s, f.id, o); err != nil {
+		if err := routing.QueueNotice(f.s, f.id, kind, o); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -168,46 +139,36 @@ func TestFirstOwnerProvesWithoutWaiting(t *testing.T) {
 	}
 }
 
-// A proof mail an earlier edge queued still sends, and its reply still proves.
-func TestQueuedProofMailStillProves(t *testing.T) {
+// A proof mail an earlier edge queued is dropped unsent, and its reply address,
+// "fount+<token>", is no one's: it proved only that the mail reached someone,
+// and Fount holds the token key (security review 2026-12-14, M7).
+func TestQueuedProofMailIsDropped(t *testing.T) {
 	f := newOwnerFixture(t)
+	ctx := context.Background()
 	f.set(t, f.id, 1, "jane@example.com")
-	if err := routing.QueueProofMail(f.s, f.id, "jane@example.com"); err != nil {
-		t.Fatal(err)
-	}
-	ns := pending(t, f.s)
-	if len(ns) != 1 || ns[0].Kind != routing.NoticeOwnerProof || ns[0].To != "jane@example.com" {
-		t.Fatalf("queued %+v, want one proof mail to jane", ns)
-	}
-	if !strings.HasPrefix(ns[0].ReplyTo, "fount+") || !strings.HasSuffix(ns[0].ReplyTo, "@fountbox.com") {
-		t.Fatalf("reply address %q", ns[0].ReplyTo)
-	}
-	f.proveByToken(t, "jane@example.com")
-	if !f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
-		t.Fatal("a reply to a queued proof mail didn't prove")
-	}
+	f.queue(t, routing.NoticeOwnerProof, "jane@example.com")
 	if ns := pending(t, f.s); len(ns) != 0 {
-		t.Fatalf("a proved owner's proof mail is still queued: %+v", ns)
+		t.Fatalf("proof mail offered: %+v", ns)
 	}
-}
-
-func TestProofAddressRefusesAWrongToken(t *testing.T) {
-	f := newOwnerFixture(t)
-	f.set(t, f.id, 1, "jane@example.com")
+	m := &fakeMailer{}
+	if r, err := f.s.DrainNotices(ctx, m); r != (routing.DrainResult{}) || err != nil || len(m.sent) != 0 {
+		t.Fatalf("drain: %+v %v %+v", r, err, m.sent)
+	}
+	f.s = f.reload(t)
+	if mb, _ := f.s.Snapshot(f.id); len(mb.Notices) != 0 {
+		t.Fatalf("proof mail still stored: %+v", mb.Notices)
+	}
 	for _, rcpt := range []string{
 		"fount+" + strings.Repeat("a", 26) + "@fountbox.com",
 		"fount+short@fountbox.com",
 		"fount@fountbox.com",
 	} {
-		if st, _ := f.s.Status(context.Background(), rcpt); st != smtp.RecipientUnknown {
+		if st, _ := f.s.Status(ctx, rcpt); st != smtp.RecipientUnknown {
 			t.Errorf("RCPT %s: %v, want unknown", rcpt, st)
-		}
-		if _, err := f.s.ProofIntake(&countingStorer{}).Put(context.Background(), store.Envelope{Recipient: rcpt}, nil); strings.HasPrefix(rcpt, "fount+") && !errors.Is(err, store.ErrNoRecipient) {
-			t.Errorf("Put %s: %v, want ErrNoRecipient", rcpt, err)
 		}
 	}
 	if f.s.OwnerProven(f.id, f.hash("jane@example.com")) {
-		t.Fatal("a wrong token proved an owner")
+		t.Fatal("proved without their mail")
 	}
 }
 
@@ -320,7 +281,7 @@ func TestPreM3OwnersAreRecordedOnResend(t *testing.T) {
 func TestOwnerAddressesAreSealed(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "jane@example.com")
-	f.queueProofMail(t, "jane@example.com")
+	f.queue(t, routing.NoticeOwnerRemoved, "jane@example.com")
 	m, _ := f.s.Snapshot(f.id)
 	if len(m.OwnerState) != 1 || bytes.Contains(m.OwnerState[0].Sealed, []byte("jane")) {
 		t.Fatalf("owner state %+v", m.OwnerState)
@@ -334,7 +295,7 @@ func TestOwnerAddressesAreSealed(t *testing.T) {
 	if err := f.s.Upsert(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.PendingNotices("@fountbox.com"); err == nil {
+	if _, err := f.s.PendingNotices(); err == nil {
 		t.Fatal("a sealed owner address opened under another license")
 	}
 }
@@ -359,10 +320,10 @@ func TestDrainNotices(t *testing.T) {
 	f := newOwnerFixture(t)
 	ctx := context.Background()
 	f.set(t, f.id, 1, "jane@example.com", "bob@example.com")
-	f.queueProofMail(t, "jane@example.com", "bob@example.com")
+	f.queue(t, routing.NoticeOwnerRemoved, "jane@example.com", "bob@example.com")
 
 	down := &fakeMailer{fail: map[string]error{"*": errors.New("relay down")}}
-	if r, err := f.s.DrainNotices(ctx, down, "@fountbox.com"); r != (routing.DrainResult{Waiting: 2}) || err != nil {
+	if r, err := f.s.DrainNotices(ctx, down); r != (routing.DrainResult{Waiting: 2}) || err != nil {
 		t.Fatalf("failed send: %+v %v", r, err)
 	}
 	f.s = f.reload(t)
@@ -370,19 +331,15 @@ func TestDrainNotices(t *testing.T) {
 		t.Fatal("notices didn't survive a failed send and a reboot")
 	}
 	m := &fakeMailer{}
-	if r, err := f.s.DrainNotices(ctx, m, "@fountbox.com"); r != (routing.DrainResult{Sent: 2}) || err != nil {
+	if r, err := f.s.DrainNotices(ctx, m); r != (routing.DrainResult{Sent: 2}) || err != nil {
 		t.Fatalf("drain: %+v %v", r, err)
 	}
-	if len(m.sent) != 2 || m.sent[0].ReplyTo == "" {
+	if len(m.sent) != 2 {
 		t.Fatalf("sent %+v", m.sent)
 	}
 	f.s = f.reload(t)
 	if ns := pending(t, f.s); len(ns) != 0 {
 		t.Fatalf("sent notices still queued: %+v", ns)
-	}
-	// A sent proof mail still proves when answered.
-	if st, _ := f.s.Status(ctx, m.sent[0].ReplyTo); st != smtp.RecipientAccepting {
-		t.Fatal("the reply address stopped working once its mail was sent")
 	}
 }
 
@@ -390,13 +347,13 @@ func TestDrainNoticesPerNoticeOutcome(t *testing.T) {
 	f := newOwnerFixture(t)
 	ctx := context.Background()
 	f.set(t, f.id, 1, "jane@example.com", "bob@example.com", "ann@example.com")
-	f.queueProofMail(t, "jane@example.com", "bob@example.com", "ann@example.com")
+	f.queue(t, routing.NoticeOwnerRemoved, "jane@example.com", "bob@example.com", "ann@example.com")
 
 	m := &fakeMailer{fail: map[string]error{
 		"jane@example.com": errors.New("try later"),
 		"bob@example.com":  fmt.Errorf("550 no such user: %w", routing.ErrNoticeUndeliverable),
 	}}
-	r, err := f.s.DrainNotices(ctx, m, "@fountbox.com")
+	r, err := f.s.DrainNotices(ctx, m)
 	if err != nil || r != (routing.DrainResult{Sent: 1, Dropped: 1, Waiting: 1}) {
 		t.Fatalf("drain: %+v %v", r, err)
 	}
@@ -410,30 +367,13 @@ func TestDrainNoticesPerNoticeOutcome(t *testing.T) {
 	}
 }
 
-func TestDrainNoticesClearsMootProofMail(t *testing.T) {
-	f := newOwnerFixture(t)
-	ctx := context.Background()
-	f.set(t, f.id, 1, "jane@example.com")
-	f.queueProofMail(t, "jane@example.com")
-	f.prove(t, "jane@example.com") // proved before its proof mail went out
-
-	m := &fakeMailer{}
-	if r, err := f.s.DrainNotices(ctx, m, "@fountbox.com"); r != (routing.DrainResult{}) || err != nil {
-		t.Fatalf("drain: %+v %v", r, err)
-	}
-	f.s = f.reload(t)
-	if mb, _ := f.s.Snapshot(f.id); len(mb.Notices) != 0 {
-		t.Fatalf("moot proof mail still stored: %+v", mb.Notices)
-	}
-}
-
 func TestDrainNoticesStopsWithContext(t *testing.T) {
 	f := newOwnerFixture(t)
 	f.set(t, f.id, 1, "jane@example.com", "bob@example.com")
-	f.queueProofMail(t, "jane@example.com", "bob@example.com")
+	f.queue(t, routing.NoticeOwnerRemoved, "jane@example.com", "bob@example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	r, err := f.s.DrainNotices(ctx, &fakeMailer{}, "@fountbox.com")
+	r, err := f.s.DrainNotices(ctx, &fakeMailer{})
 	if !errors.Is(err, context.Canceled) || r.Sent != 0 {
 		t.Fatalf("drain on a dead context: %+v %v", r, err)
 	}

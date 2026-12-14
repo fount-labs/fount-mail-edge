@@ -88,6 +88,8 @@ type Summary struct {
 	Generation int
 	Mailboxes  int
 	Sequences  uint64 // the sum of every mailbox's counter, to compare two objects
+	// CoordinatorGeneration is the recorded coordinator's generation, 0 for none.
+	CoordinatorGeneration uint64
 }
 
 // Restore holds what the edge needs to install a backup.
@@ -131,24 +133,43 @@ func (s *Store) summary() Summary {
 	for _, m := range s.data.Mailboxes {
 		sum.Sequences += m.Sequence
 	}
+	if c := s.data.Coordinator; c != nil {
+		sum.CoordinatorGeneration = c.Generation
+	}
 	return sum
 }
 
+// keepNewerCoordinator keeps the object being replaced's coordinator when it's
+// later than the backup's: a restore must not hand mail back to a coordinator
+// generation the vault has already retired. An object that won't decrypt has
+// nothing to keep. Whichever is kept is verified again when the edge loads it.
+func (s *Store) keepNewerCoordinator(raw []byte) {
+	cur, err := s.decrypt(raw)
+	if err != nil || cur.Coordinator == nil {
+		return
+	}
+	if s.data.Coordinator == nil || cur.Coordinator.Generation > s.data.Coordinator.Generation {
+		s.data.Coordinator = cur.Coordinator
+	}
+}
+
 // Apply writes the backup as the live object, conditional on what's there now, and
-// reads it back. The edge stops serving first (docs/RESTORE.md). The generation
-// stays near the backup's, so an edge left running refuses the object, rather than
-// carrying on with what it holds in memory.
+// reads it back. The operator only calls it on an edge that isn't serving
+// (docs/RESTORE.md). The generation stays near the backup's, so any edge still
+// running on the old object refuses this one, rather than carrying on with what
+// it holds in memory.
 func (r Restore) Apply(ctx context.Context, blobs Blobs) (Summary, error) {
 	s, err := r.open()
 	if err != nil {
 		return Summary{}, err
 	}
 	s.blobs = blobs
-	switch _, etag, err := blobs.GetVersioned(ctx, ObjectKey); {
+	switch cur, etag, err := blobs.GetVersioned(ctx, ObjectKey); {
 	case err == nil && !r.Replace:
 		return Summary{}, ErrObjectExists
 	case err == nil:
 		s.etag = etag
+		s.keepNewerCoordinator(cur)
 	case !errors.Is(err, store.ErrNotFound):
 		return Summary{}, fmt.Errorf("routing: check for an existing object: %w", err)
 	}

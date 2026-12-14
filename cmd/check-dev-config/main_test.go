@@ -127,7 +127,7 @@ func TestFlagsDrift(t *testing.T) {
 		{"cvm", "cvm-version: 0.14.19", "cvm-version: 0.14.18", "cvm-version"},
 		{"memory", "memory: 8192", "memory: 4096", "memory"},
 		{"keys", "keys: [mail-sign, transfer]", "keys: [mail-sign, transfer, mail-tls]", "containers[name=mail-core].keys"},
-		{"new env", `      - CORE_API: "mail-core:8080"`, "      - CORE_API: \"mail-core:8080\"\n      - RECOVERY_ORIGIN: \"https://x\"", "RECOVERY_ORIGIN: only in dev"},
+		{"new env", `      - CORE_LINK: "mail-core:7025"`, "      - CORE_LINK: \"mail-core:7025\"\n      - RECOVERY_ORIGIN: \"https://x\"", "RECOVERY_ORIGIN: only in dev"},
 		{"send enabled", `SEND_ENABLED: "1"`, `SEND_ENABLED: "0"`, "SEND_ENABLED"},
 		{"acme", `ACME_DIRECTORY: "https://acme-v02.api.letsencrypt.org/directory"`, `ACME_DIRECTORY: "https://acme-staging-v02.api.letsencrypt.org/directory"`, "ACME_DIRECTORY"},
 		{"egress host", "      - acme-v02.api.letsencrypt.org", "      - example.com", "networks.edge.allow"},

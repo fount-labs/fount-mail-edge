@@ -14,7 +14,6 @@ func setFront(t *testing.T) {
 	}
 	t.Setenv("GATEWAY_CLIENT_PINS", strings.Repeat("ab", 32))
 	t.Setenv("CORE_LINK", "mail-core:7025")
-	t.Setenv("CORE_API", "mail-core:8080")
 }
 
 func TestLoadFront(t *testing.T) {
@@ -23,7 +22,7 @@ func TestLoadFront(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.CoreLink != "mail-core:7025" || f.CoreAPI != "mail-core:8080" || len(f.GatewayPins) != 1 || f.SMTPAddr != ":2525" {
+	if f.CoreLink != "mail-core:7025" || len(f.GatewayPins) != 1 || f.SMTPAddr != ":2525" {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -52,7 +51,7 @@ func TestLoadFrontRefusesCoreAndSendSettings(t *testing.T) {
 }
 
 func TestLoadFrontNeedsCoreAndPins(t *testing.T) {
-	for _, k := range []string{"CORE_LINK", "CORE_API", "GATEWAY_CLIENT_PINS"} {
+	for _, k := range []string{"CORE_LINK", "GATEWAY_CLIENT_PINS"} {
 		t.Run(k, func(t *testing.T) {
 			setFront(t)
 			os.Unsetenv(k)

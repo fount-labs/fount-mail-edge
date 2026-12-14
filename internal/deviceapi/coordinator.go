@@ -37,9 +37,13 @@ import (
 type Coordination interface {
 	CurrentCoordinator() (gen uint64, key ed25519.PublicKey, ok bool)
 	Coordinated(mailboxID []byte) bool
-	AdvanceCoordinator(ctx context.Context, gen uint64, key []byte) error
-	EnrollCoordinator(ctx context.Context, mailboxID []byte, gen uint64, key []byte) error
+	AdvanceCoordinator(ctx context.Context, certificate string) error
+	EnrollCoordinator(ctx context.Context, mailboxID []byte, certificate string) error
 }
+
+// New finds Coordination by a type assertion, so a signature drift would leave
+// the coordinator routes 501 without failing the build.
+var _ Coordination = (*routing.Store)(nil)
 
 // generationHeader names the coordinator generation a request is made under. When
 // present it's appended to the canonical string, so it can't be stripped or
@@ -52,6 +56,7 @@ const (
 	codeUnknownGeneration  = "unknown_generation"  // newer than the edge has seen; POST /coordinator/generation first
 	codeGenerationRequired = "generation_required" // the mailbox is enrolled; send Fount-Generation
 	codeGenerationConflict = "generation_conflict" // this generation already has another key
+	codeGenerationJump     = "generation_jump"     // the certificate moves the generation more than routing.MaxGenerationStep
 	codeNotCoordinated     = "not_coordinated"     // the mailbox isn't enrolled under a coordinator
 	codeCoordinatorOnly    = "coordinator_only"    // the mailbox is enrolled; only the coordinator's key changes it
 )
@@ -87,6 +92,10 @@ func (e *apiError) Error() string { return e.msg }
 
 func staleGeneration() *apiError {
 	return &apiError{http.StatusConflict, codeStaleGeneration, "a newer coordinator generation has taken over"}
+}
+
+func unknownGeneration() *apiError {
+	return &apiError{http.StatusConflict, codeUnknownGeneration, "the edge hasn't seen this generation; POST /coordinator/generation first"}
 }
 
 func writeAPIError(w http.ResponseWriter, e *apiError) {
@@ -133,7 +142,12 @@ func (a *API) verifyCoordinator(class signer, r *http.Request, canonical, sig []
 	}
 	if class == sigCoordinator {
 		_, cur, ok := a.coord.CurrentCoordinator()
-		if !ok || !cur.Equal(pub) {
+		switch {
+		case !ok:
+			// None recorded, or the recorded one didn't verify at load: the
+			// coordinator presents its certificate again on this answer.
+			return nil, unknownGeneration()
+		case !cur.Equal(pub):
 			return nil, staleGeneration()
 		}
 	}
@@ -178,7 +192,7 @@ func (a *API) fence(r *http.Request, class signer) *apiError {
 	case g < cur:
 		return staleGeneration()
 	case g > cur:
-		return &apiError{http.StatusConflict, codeUnknownGeneration, "the edge hasn't seen this generation; POST /coordinator/generation first"}
+		return unknownGeneration()
 	}
 	return nil
 }
@@ -187,18 +201,18 @@ type certificateRequest struct {
 	Certificate string `json:"certificate"` // generation.Cert, signed by the Cloud vault
 }
 
-func (a *API) readCertificate(w http.ResponseWriter, r *http.Request) (generation.Cert, bool) {
+func (a *API) readCertificate(w http.ResponseWriter, r *http.Request) (generation.Cert, string, bool) {
 	var req certificateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Certificate == "" {
 		writeErr(w, http.StatusBadRequest, "bad request body")
-		return generation.Cert{}, false
+		return generation.Cert{}, "", false
 	}
 	c, err := generation.Verify(req.Certificate, a.authority)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, "generation certificate does not verify")
-		return generation.Cert{}, false
+		return generation.Cert{}, "", false
 	}
-	return c, true
+	return c, req.Certificate, true
 }
 
 // writeGenerationFailure answers a failed advance or enrollment.
@@ -208,6 +222,10 @@ func writeGenerationFailure(w http.ResponseWriter, err error) {
 		writeAPIError(w, staleGeneration())
 	case errors.Is(err, routing.ErrGenerationConflict):
 		writeAPIError(w, &apiError{http.StatusConflict, codeGenerationConflict, "this generation already has another coordinator key"})
+	case errors.Is(err, routing.ErrGenerationJump):
+		writeAPIError(w, &apiError{http.StatusConflict, codeGenerationJump, fmt.Sprintf("the certificate moves the generation more than %d past the edge's", routing.MaxGenerationStep)})
+	case errors.Is(err, routing.ErrBadCertificate):
+		writeErr(w, http.StatusForbidden, "generation certificate does not verify")
 	case errors.Is(err, routing.ErrNoMailbox):
 		writeErr(w, http.StatusNotFound, "no such mailbox")
 	default:
@@ -226,11 +244,11 @@ func (a *API) putCoordinator() http.Handler {
 			writeErr(w, http.StatusBadRequest, "bad key id")
 			return
 		}
-		c, ok := a.readCertificate(w, r)
+		c, token, ok := a.readCertificate(w, r)
 		if !ok {
 			return
 		}
-		if err := a.coord.EnrollCoordinator(r.Context(), mid, c.Generation, c.Key); err != nil {
+		if err := a.coord.EnrollCoordinator(r.Context(), mid, token); err != nil {
 			writeGenerationFailure(w, err)
 			return
 		}
@@ -244,7 +262,7 @@ func (a *API) putCoordinator() http.Handler {
 // every older generation is refused.
 func (a *API) postGeneration() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, ok := a.readCertificate(w, r)
+		c, token, ok := a.readCertificate(w, r)
 		if !ok {
 			return
 		}
@@ -252,7 +270,7 @@ func (a *API) postGeneration() http.Handler {
 			writeErr(w, http.StatusForbidden, "the certificate is for another key")
 			return
 		}
-		if err := a.coord.AdvanceCoordinator(r.Context(), c.Generation, c.Key); err != nil {
+		if err := a.coord.AdvanceCoordinator(r.Context(), token); err != nil {
 			writeGenerationFailure(w, err)
 			return
 		}

@@ -30,8 +30,12 @@ nothing.
    go run ./cmd/edgectl restore -edge <edge host> -operator-key operator.key -backup /tmp/routing-backup
    ```
 
-   Check that the mailbox count and sequence total look right. If `edge/boots` is gone, fetch
-   `boots/<boot id>` from the boot log bucket and add `-boot-record <file>`.
+   Check that the mailbox count, sequence total and `coordinator_generation` look right.
+   The edge checks the backup's signature against the first version of `boots/<boot id>`
+   in the Object Lock boot log, which no one can change or delete within its retention.
+   It never takes a boot record from the mail bucket or from `edgectl`, so someone with
+   the operator key and the mail bucket can't sign a backup of their own. A backup older
+   than the boot log's retention can't be verified, and isn't restorable.
 
 3. **Work out the skip.** If this isn't the newest backup, its counters may be below numbers
    already issued. Reusing a number is worse than a gap, so skip past them with
@@ -39,23 +43,30 @@ nothing.
    the backup. Every mailbox then shows a gap the edge can't explain, so tell the broker's
    owner to expect it.
 
-4. **Install it.**
+4. **Install it.** What the edge accepts depends on its state, which `edgectl status` shows
+   as `routing`:
+
+   - `no-routing-object`: it writes the backup and finishes booting.
+   - `routing-unreadable`: the object won't decrypt. Add `-replace`; it overwrites the
+     object, then finishes booting.
+   - `serving`: it refuses (409). An edge serving a readable object is never restored
+     under: that let the operator key alone roll back live state. If the live object is
+     readable but wrong, delete `edge/routing/current` in the mail bucket with your AWS
+     credentials, and restart the edge's container. It boots to `no-routing-object`.
 
    ```sh
    go run ./cmd/edgectl restore -edge <edge host> -operator-key operator.key \
-     -backup /tmp/routing-backup -write -replace -skip-sequences <n>
+     -backup /tmp/routing-backup -write [-replace] -skip-sequences <n>
    ```
 
-   What the edge does depends on its state, which `edgectl status` shows as `routing`:
-
-   - `no-routing-object`: it writes the backup and finishes booting. Leave off `-replace`.
-   - `routing-unreadable`: the object won't decrypt. It needs `-replace`, then finishes
-     booting.
-   - `serving`: it needs `-replace`. It stops SMTP and the Device API, writes the backup,
-     and exits, and its restart policy boots it against the restored object. Senders retry
-     during the gap. The answer has `"restarting": true`.
-
    The write is conditional, so it stops if anything changed the object in the meantime.
+   When it replaces an unreadable object nothing can be kept from it. When it replaces a
+   readable one (only possible from outside the edge), it keeps that object's coordinator
+   if its generation is later than the backup's. A restore into an empty bucket takes the
+   backup's coordinator, which may be one the vault has since retired. The edge verifies
+   its certificate again on load, but can't tell it's old (see docs/ROLLBACK.md). If the
+   broker's coordinator has moved on, it presents its newer certificate, and the edge
+   takes it.
 
 5. **Check it.** Wait for `edgectl status` to show `serving`. Check that `RCPT` works for a
    known address, and that the next message gets the expected sequence.

@@ -37,8 +37,17 @@ type Client struct {
 	region   string
 	creds    creds
 	now      func() time.Time
-	maxPages int // bound on List pagination; 0 means the default
+	maxPages int   // bound on List pagination
+	maxGet   int64 // bound on one object's body
 }
+
+// Bounds on what a bucket answer may hold, so a bad endpoint (or a bucket
+// someone else wrote to) can't make the edge buffer without limit. The
+// largest object is a sealed 25 MB message; a List page is at most 1,000 keys.
+const (
+	defaultMaxGet = 128 << 20
+	maxListPage   = 16 << 20
+)
 
 // Config configures a Client. Endpoint is the bucket root URL (for AWS,
 // https://<bucket>.s3.<region>.amazonaws.com); it must already name the bucket,
@@ -76,6 +85,7 @@ func New(cfg Config) (*Client, error) {
 		creds:    creds{cfg.AccessKeyID, cfg.SecretAccessKey},
 		now:      time.Now,
 		maxPages: 10_000,
+		maxGet:   defaultMaxGet,
 	}, nil
 }
 
@@ -109,9 +119,9 @@ func (c *Client) GetVersioned(ctx context.Context, key string) ([]byte, string, 
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", c.httpErr("get", key, resp)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := readBounded(resp.Body, c.maxGet)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("s3: get %q: %w", key, err)
 	}
 	return data, resp.Header.Get("ETag"), nil
 }
@@ -189,10 +199,10 @@ func (c *Client) List(ctx context.Context, prefix string) ([]store.Object, error
 		if err != nil {
 			return nil, err
 		}
-		body, err := io.ReadAll(resp.Body)
+		body, err := readBounded(resp.Body, maxListPage)
 		drain(resp)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("s3: list %q: %w", prefix, err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("s3: list %q: %s: %s", prefix, resp.Status, snippet(body))
@@ -214,6 +224,87 @@ func (c *Client) List(ctx context.Context, prefix string) ([]store.Object, error
 		token = lr.NextToken
 	}
 	return nil, fmt.Errorf("s3: list %q: exceeded %d pages", prefix, c.maxPages)
+}
+
+type versionsResult struct {
+	XMLName     xml.Name `xml:"ListVersionsResult"`
+	IsTruncated bool     `xml:"IsTruncated"`
+	Versions    []struct {
+		Key       string `xml:"Key"`
+		VersionID string `xml:"VersionId"`
+	} `xml:"Version"`
+}
+
+// maxRecordBytes bounds what FirstVersion reads: a version listing of one key,
+// and a boot record.
+const maxRecordBytes = 1 << 20
+
+// FirstVersion returns the oldest version of key in a versioned bucket. In the
+// Object Lock boot log no version can be deleted or changed within its
+// retention, so the oldest is the one the edge wrote, whatever was put over it
+// since. S3 lists a key's versions newest first. A listing that doesn't fit in
+// one page is an error rather than a guess.
+func (c *Client) FirstVersion(ctx context.Context, key string) ([]byte, error) {
+	q := url.Values{"versions": {""}, "prefix": {key}}
+	resp, err := c.do(ctx, http.MethodGet, "", q, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	body, err := readBounded(resp.Body, maxRecordBytes)
+	drain(resp)
+	if err != nil {
+		return nil, fmt.Errorf("s3: versions %q: %w", key, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("s3: versions %q: %s: %s", key, resp.Status, snippet(body))
+	}
+	id, err := oldestVersion(body, key)
+	if err != nil {
+		return nil, fmt.Errorf("s3: versions %q: %w", key, err)
+	}
+	resp, err = c.do(ctx, http.MethodGet, key, url.Values{"versionId": {id}}, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer drain(resp)
+	if resp.StatusCode != http.StatusOK {
+		return nil, c.httpErr("get", key, resp)
+	}
+	return readBounded(resp.Body, maxRecordBytes)
+}
+
+// oldestVersion picks key's last listed version, which is its oldest: S3 lists
+// a key's versions newest first. Other keys sharing the prefix are skipped.
+func oldestVersion(body []byte, key string) (string, error) {
+	var vr versionsResult
+	if err := xml.Unmarshal(body, &vr); err != nil {
+		return "", fmt.Errorf("parse: %w", err)
+	}
+	if vr.IsTruncated {
+		return "", fmt.Errorf("more than one page")
+	}
+	id := ""
+	for _, v := range vr.Versions {
+		if v.Key == key {
+			id = v.VersionID
+		}
+	}
+	if id == "" {
+		return "", store.ErrNotFound
+	}
+	return id, nil
+}
+
+// readBounded reads r whole, or fails past limit bytes.
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("answer over %d bytes", limit)
+	}
+	return b, nil
 }
 
 // do builds, signs, and sends one request. key is a bucket-relative object key

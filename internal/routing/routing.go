@@ -163,9 +163,9 @@ type Store struct {
 	aead   cipher.AEAD
 	backup *backup
 
-	ownerAEAD cipher.AEAD // seals owner addresses (§4 "encrypted owner addresses")
-	proofKey  []byte      // keys owner-proof tokens
-	signerKey []byte      // keys owners' recorded DKIM signers (signers.go)
+	ownerAEAD cipher.AEAD       // seals owner addresses (§4 "encrypted owner addresses")
+	signerKey []byte            // keys owners' recorded DKIM signers (signers.go)
+	authority ed25519.PublicKey // COORDINATOR_AUTHORITY_KEY (coordinator.go)
 	lapseHold time.Duration
 	now       func() time.Time
 
@@ -244,15 +244,11 @@ func New(ctx context.Context, blobs Blobs, routingDataKey, addressMACKey []byte,
 	if err != nil {
 		return nil, err
 	}
-	proofKey, err := deriveKey(addressMACKey, ownerProofInfo)
-	if err != nil {
-		return nil, err
-	}
 	signerKey, err := deriveKey(addressMACKey, ownerSignerInfo)
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{blobs: blobs, macKey: addressMACKey, aead: aead, ownerAEAD: ownerAEAD, proofKey: proofKey,
+	s := &Store{blobs: blobs, macKey: addressMACKey, aead: aead, ownerAEAD: ownerAEAD,
 		signerKey: signerKey, lapseHold: DefaultLapseHold, now: time.Now}
 	for _, o := range opts {
 		o(s)
@@ -316,6 +312,7 @@ func (s *Store) load(ctx context.Context) error {
 	if data.Mailboxes == nil {
 		data.Mailboxes = map[string]*Mailbox{}
 	}
+	s.verifyCoordinator(data)
 	s.data, s.etag, s.loadedAt = data, etag, s.clock()
 	return nil
 }
@@ -405,8 +402,7 @@ func (s *Store) keyedHash(v string) []byte {
 // lookupRecipient finds the mailbox an inbound recipient is for. A
 // "<local>+<tag>@domain" recipient is mail for "<local>@domain": the tag is a
 // thread's reply token (app design §13), which the broker checks and the edge
-// doesn't read. An empty tag claims no mailbox. Proof replies ("fount+…") are
-// matched before this, by proofTag.
+// doesn't read. An empty tag claims no mailbox.
 func (s *Store) lookupRecipient(recipient string) (Mailbox, bool) {
 	base, tagged, ok := untagged(recipient)
 	if !ok {
@@ -595,16 +591,12 @@ func (s *Store) key(keyID string, pick func(*Mailbox) []byte) (ed25519.PublicKey
 // means no entitlement has been recorded — dev/smoke, or a record that predates
 // enforcement — and is treated as accepting, never as expired; the app keeps
 // EntitlementExp ahead of now while a license is current or in grace, so a
-// lapsed value is the signal that even the grace is over. A "fount+<token>"
-// reply to an owner-proof mail is accepting while its token matches an owner.
+// lapsed value is the signal that even the grace is over.
 // A mailbox the coordinator paused for lapse holds mail instead of bouncing it
 // (decision 11): it stays accepting until the entitlement's expiry plus the
 // lapse hold.
 // Any other "<local>+<tag>" recipient answers as "<local>" does.
 func (s *Store) Status(_ context.Context, recipient string) (smtp.RecipientStatus, error) {
-	if tag, ok := proofTag(recipient); ok {
-		return s.proofStatus(tag), nil
-	}
 	m, ok := s.lookupRecipient(recipient)
 	if !ok {
 		return smtp.RecipientUnknown, nil

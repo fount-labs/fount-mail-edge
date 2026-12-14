@@ -143,8 +143,10 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   worker sends (`fm.<26>.<token>@<domain>`), and the edge doesn't read those either: it holds no
   token key. A Cloud worker's tokens are a MAC under a key only the Cloud coordinator holds,
   apart from the address keys (decision 25), so rotating the address signing key never touches
-  them and a removed admin's copy of an old signing seed can't forge one. `fount+<token>@` is the exception: it's a
-  reply to an owner-proof mail an earlier release sent, never mail for a mailbox.
+  them and a removed admin's copy of an old signing seed can't forge one. `fount@` is reserved and
+  isn't a mailbox, so `fount+<anything>@` is unknown. It once took replies to an owner-proof
+  mail, which proved only that the mail reached someone, under a token key Fount holds; v0.16.0
+  removed it (security review 2026-12-14, M7).
 - Each message is stored whole, sealed with HPKE to the address's key, with the envelope inside
   the encryption: the sender, the recipient, the sending server's IP, and its HELO name, so the
   broker can check SPF. `250` comes only after S3 confirms the write.
@@ -170,7 +172,7 @@ already stored. Detecting a swapped key on the device is planned (§9), and not 
   `*.gappssmtp.com`) fails the proof and uses a personal address instead (fount
   `owner-signer-confirmation.md`). A check that couldn't run, or a DNS failure on one of the owner's
   signatures, gets `451` so the sender retries. Exempt: the handle's own address (the base,
-  not an agent, unless it's under the coordinator, which runs jobs from it) and `fount+<token>` proof replies. A reply to a connect mail gets no
+  not an agent, unless it's under the coordinator, which runs jobs from it). A reply to a connect mail gets no
   exemption: its In-Reply-To proves nothing about who sent it.
 - **A paused agent refuses its owners' mail** with `550 5.7.1 This agent is paused.`, after
   the owner check, so a stranger still gets the owners 550 and can't tell it's paused. Paused
@@ -223,9 +225,9 @@ counts as well. A recorded signer is kept as a keyed hash beside the owner. An e
 domain clears it, any other domain sets it, and an owner listed with no entry keeps what's
 recorded, so a Desktop push that can't see a signer the coordinator recorded doesn't wipe it.
 Taking an owner off the list drops their signer with the rest of their state. A signer for an address not in `owners`, or one
-that isn't a lowercase domain, is 400 and nothing changes. New owners are mailed nothing; a
-"Reply to turn on email updates" mail an earlier release queued still sends, and its reply still
-proves. `/send` to an address that isn't an owner is 403 `not_owner`, and to an owner not yet
+that isn't a lowercase domain, is 400 and nothing changes. New owners are mailed nothing. A
+"Reply to turn on email updates" mail an earlier release queued is dropped unsent, and a reply to
+one proves nothing. `/send` to an address that isn't an owner is 403 `not_owner`, and to an owner not yet
 proved 403 `not_proven`, each `{"error": "...", "code": "..."}`.
 
 ### Cloud coordinator
@@ -240,13 +242,26 @@ moves the number on with every restore and upgrade. The certificate is
 `{"generation": N, "coordinator_key": "<base64 32 bytes>", "issued_at": unix}` and the
 signature is Ed25519 over `"fount-coordinator-generation/v1\n" || json`, by the key in
 `COORDINATOR_AUTHORITY_KEY`. Without that key the coordinator routes answer 501. The edge keeps
-the highest generation it has seen in the routing object, so a reboot doesn't forget it.
+the highest generation it has seen in the routing object, with its whole certificate, so a
+reboot doesn't forget it.
+
+Every load of the routing object verifies that certificate again against
+`COORDINATOR_AUTHORITY_KEY` (security review 2026-12-14, C1). A recorded generation with no
+certificate (written before v0.16.0), one that doesn't verify, or one that doesn't match its
+record is dropped: mail keeps arriving, enrolled mailboxes stay enrolled and their device keys
+stay refused, and every coordinator call answers 409 `unknown_generation` until the coordinator
+presents its certificate again, which is what it does on that answer. The next verified
+certificate is then taken at any generation. Once one is recorded, one certificate moves it at
+most 1024 (`routing.MaxGenerationStep`): the vault moves it one per coordinator boot and allows a
+boot every 10 minutes, so that is a week of boots that never reached the edge, while a single
+certificate for 2^64-1, which would leave no successor, is refused with 409 `generation_jump`.
 
 - `POST /coordinator/generation`, body `{"certificate": "..."}`, signed by the key the
   certificate names, with `Fount-Key-Id` set to that key's hex. It moves the edge to the
   certificate's generation. A new coordinator calls it once at start. Answers
-  `{"generation": N}`. An older generation is 409 `stale_generation`, and the current one with
-  another key is 409 `generation_conflict`.
+  `{"generation": N}`. An older generation is 409 `stale_generation`, the current one with
+  another key is 409 `generation_conflict`, and one more than 1024 past the current one is 409
+  `generation_jump`.
 - `PUT /coordinator`, the same body, signed by the mailbox's address key (`Fount-Key-Id` is the
   mailbox id). It enrolls the mailbox under the certificate's generation, moving the edge on if
   it's newer. Repeating it is a no-op. Answers `{"mailbox_id": "<hex>", "generation": N}`.
@@ -257,7 +272,8 @@ carry `Fount-Generation: <N>`, and the signed string gains `"\n<N>"`. A missing 
 seen 409 `unknown_generation`. The passkey routes aren't fenced. The header stops a stale
 coordinator, not a key holder: anyone with the address key can name the generation. The
 coordinator routes below are signed by the current generation's key, `Fount-Key-Id` set to its
-hex, and any other key that signs one gets 409 `stale_generation`.
+hex, and any other key that signs one gets 409 `stale_generation`, or `unknown_generation` when
+the edge has no verified generation.
 
 **Sent records** (decision 14). Every `POST /send` is recorded per worker and Message-ID in S3,
 under `edge/sent/`, sealed with a key derived from the routing data key, so S3 sees neither

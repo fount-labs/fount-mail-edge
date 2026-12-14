@@ -147,6 +147,7 @@ func keys(t *testing.T) (routingKey, macKey []byte) {
 func newStore(t *testing.T, blobs routing.Blobs, routingKey, macKey []byte, opts ...routing.Option) *routing.Store {
 	t.Helper()
 	initialize(t, blobs, routingKey)
+	opts = append([]routing.Option{withAuthority()}, opts...)
 	s, err := routing.New(context.Background(), blobs, routingKey, macKey, opts...)
 	if err != nil {
 		t.Fatalf("routing.New: %v", err)

@@ -67,9 +67,8 @@ func newMailer(t *testing.T, d *fakeDeliverer, clk *clock, perLicense int) *Mail
 	return m
 }
 
-func proof(id, to string) routing.PendingNotice {
-	return routing.PendingNotice{ID: id, Kind: routing.NoticeOwnerProof, To: to,
-		ReplyTo: "fount+abc234@fountbox.com", Worker: []byte("w1")}
+func removed(id, to string) routing.PendingNotice {
+	return routing.PendingNotice{ID: id, Kind: routing.NoticeOwnerRemoved, To: to, Worker: []byte("w1")}
 }
 
 func fields(t *testing.T, raw []byte) ([]header.Field, []byte) {
@@ -90,10 +89,10 @@ func value(t *testing.T, f []header.Field, name string) string {
 	return strings.TrimSpace(v[0].Value())
 }
 
-func TestProofMailShape(t *testing.T) {
+func TestNoticeShape(t *testing.T) {
 	d := &fakeDeliverer{}
 	m := newMailer(t, d, &clock{time.Unix(1_800_000_000, 0)}, 0)
-	if err := m.SendNotice(context.Background(), proof("n1", "jane@example.com")); err != nil {
+	if err := m.SendNotice(context.Background(), removed("n1", "jane@example.com")); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.got) != 1 {
@@ -110,15 +109,17 @@ func TestProofMailShape(t *testing.T) {
 	for name, want := range map[string]string{
 		"from":           "Fount Mail <fount@fountbox.com>",
 		"to":             "<jane@example.com>",
-		"reply-to":       "<fount+abc234@fountbox.com>",
-		"subject":        "Reply to turn on email updates",
+		"subject":        "You were removed as an owner of Fount workers",
 		"auto-submitted": "auto-generated",
 	} {
 		if got := value(t, f, name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	if !bytes.Contains(body, []byte("reply to this email")) || bytes.Contains(body, []byte("\n\n")) {
+	if len(header.Get(f, "Reply-To")) != 0 {
+		t.Fatal("a notice has a Reply-To")
+	}
+	if !bytes.Contains(body, []byte("no longer an owner")) || bytes.Contains(body, []byte("\n\n")) {
 		t.Fatalf("body isn't the fixed CRLF text: %q", body)
 	}
 }
@@ -148,7 +149,7 @@ func TestOtherNotices(t *testing.T) {
 func TestPermanentFailureIsUndeliverable(t *testing.T) {
 	d := &fakeDeliverer{status: send.Permanent}
 	m := newMailer(t, d, &clock{time.Unix(1_800_000_000, 0)}, 0)
-	err := m.SendNotice(context.Background(), proof("n1", "jane@example.com"))
+	err := m.SendNotice(context.Background(), removed("n1", "jane@example.com"))
 	if !errors.Is(err, routing.ErrNoticeUndeliverable) {
 		t.Fatalf("permanent: %v", err)
 	}
@@ -159,7 +160,7 @@ func TestTemporaryFailureBacksOffThenGivesUp(t *testing.T) {
 	clk := &clock{time.Unix(1_800_000_000, 0)}
 	m := newMailer(t, d, clk, 10_000)
 	ctx := context.Background()
-	n := proof("n1", "jane@example.com")
+	n := removed("n1", "jane@example.com")
 
 	err := m.SendNotice(ctx, n)
 	if err == nil || errors.Is(err, routing.ErrNoticeUndeliverable) {
@@ -169,7 +170,7 @@ func TestTemporaryFailureBacksOffThenGivesUp(t *testing.T) {
 		t.Fatalf("retried during backoff: %v, %d deliveries", err, len(d.got))
 	}
 	// Another notice isn't held up by this one's backoff.
-	if err := m.SendNotice(ctx, proof("n2", "bob@example.com")); errors.Is(err, ErrNotDue) {
+	if err := m.SendNotice(ctx, removed("n2", "bob@example.com")); errors.Is(err, ErrNotDue) {
 		t.Fatal("one notice's backoff held up another")
 	}
 	clk.t = clk.t.Add(FirstRetry)
@@ -202,15 +203,15 @@ func TestLicenseNoticeCapWaits(t *testing.T) {
 	m := newMailer(t, d, &clock{time.Unix(1_800_000_000, 0)}, 2)
 	ctx := context.Background()
 	for i, id := range []string{"a", "b"} {
-		if err := m.SendNotice(ctx, proof(id, "jane@example.com")); err != nil {
+		if err := m.SendNotice(ctx, removed(id, "jane@example.com")); err != nil {
 			t.Fatalf("notice %d: %v", i, err)
 		}
 	}
-	err := m.SendNotice(ctx, proof("c", "jane@example.com"))
+	err := m.SendNotice(ctx, removed("c", "jane@example.com"))
 	if !errors.Is(err, ErrLimited) || errors.Is(err, routing.ErrNoticeUndeliverable) || len(d.got) != 2 {
 		t.Fatalf("over the cap: %v, %d deliveries", err, len(d.got))
 	}
-	other := proof("d", "jane@example.com")
+	other := removed("d", "jane@example.com")
 	other.Worker = []byte("w2")
 	if err := m.SendNotice(ctx, other); err != nil {
 		t.Fatalf("another license was capped: %v", err)
@@ -227,15 +228,17 @@ func TestUnsafeAddressesNeverReachAHeader(t *testing.T) {
 		"jane",
 		"jané@example.com",
 	} {
-		err := m.SendNotice(context.Background(), proof("n", to))
+		err := m.SendNotice(context.Background(), removed("n", to))
 		if !errors.Is(err, routing.ErrNoticeUndeliverable) {
 			t.Errorf("%q: %v", to, err)
 		}
 	}
-	bad := proof("n", "jane@example.com")
-	bad.ReplyTo = "someone-else@fountbox.com"
-	if err := m.SendNotice(context.Background(), bad); !errors.Is(err, routing.ErrNoticeUndeliverable) {
-		t.Errorf("a Reply-To that isn't fount+…: %v", err)
+	// An older release's proof mail is no longer sent (security review
+	// 2026-12-14, M7).
+	old := removed("n", "jane@example.com")
+	old.Kind = routing.NoticeOwnerProof
+	if err := m.SendNotice(context.Background(), old); !errors.Is(err, routing.ErrNoticeUndeliverable) {
+		t.Errorf("a proof mail: %v", err)
 	}
 	if len(d.got) != 0 {
 		t.Fatalf("%d unsafe notices delivered", len(d.got))
@@ -263,7 +266,7 @@ type fakeQueue struct {
 	passes int
 }
 
-func (q *fakeQueue) DrainNotices(context.Context, routing.NoticeMailer, string) (routing.DrainResult, error) {
+func (q *fakeQueue) DrainNotices(context.Context, routing.NoticeMailer) (routing.DrainResult, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.passes++
@@ -274,7 +277,7 @@ func TestRunDrainsAtOnceAndStops(t *testing.T) {
 	q := &fakeQueue{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { Run(ctx, q, nil, "@fountbox.com", time.Hour); close(done) }()
+	go func() { Run(ctx, q, nil, time.Hour); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		q.mu.Lock()
@@ -309,7 +312,7 @@ func TestNoticeWaitsOutASignerThatIsOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := proof("n1", "jane@example.com")
+	n := removed("n1", "jane@example.com")
 	for range 2 {
 		err := m.SendNotice(context.Background(), n)
 		if !errors.Is(err, send.ErrOff) || errors.Is(err, routing.ErrNoticeUndeliverable) {

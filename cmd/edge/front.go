@@ -22,7 +22,6 @@ import (
 	"github.com/fount-labs/fount-mail-edge/internal/acme"
 	"github.com/fount-labs/fount-mail-edge/internal/certs"
 	"github.com/fount-labs/fount-mail-edge/internal/config"
-	"github.com/fount-labs/fount-mail-edge/internal/deviceapi"
 	"github.com/fount-labs/fount-mail-edge/internal/keys"
 	"github.com/fount-labs/fount-mail-edge/internal/link"
 	"github.com/fount-labs/fount-mail-edge/internal/operator"
@@ -67,7 +66,6 @@ func runFront() error {
 		Handler:           http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) }),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	apiSrv := deviceAPIServer(cfg.DeviceAPIAddr, deviceAPIProxy(cfg.CoreAPI), k.DeviceAPITLSConfig())
 	acmeSrv := &http.Server{
 		Handler:           link.ChallengeOnly(proxyTo(cfg.CoreLink)),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -94,10 +92,9 @@ func runFront() error {
 		return err
 	}
 
-	errc := make(chan error, 4)
+	errc := make(chan error, 3)
 	go func() { errc <- ignoreClosed(healthSrv.ListenAndServe()) }()
 	go func() { errc <- smtpSrv.Serve(ctx, smtpLn) }()
-	go func() { errc <- ignoreClosed(apiSrv.ListenAndServeTLS("", "")) }()
 	go func() { errc <- ignoreClosed(acmeSrv.Serve(acmeLn)) }()
 	names := acme.WithBootName(cfg.MailHostnames, cfg.BootDomain)
 	go frontCertLoop(ctx, core, k.TLS, certMgr, names, frontCertTiming{})
@@ -105,7 +102,7 @@ func runFront() error {
 	if rsaTLS != nil {
 		go frontRSACertLoop(ctx, core, rsaTLS, rsaMgr, names, frontCertTiming{})
 	}
-	log.Printf("edge: front listening smtp=%s device-api=%s acme=%s", cfg.SMTPAddr, cfg.DeviceAPIAddr, cfg.ACMEChallengeAddr)
+	log.Printf("edge: front listening smtp=%s acme=%s", cfg.SMTPAddr, cfg.ACMEChallengeAddr)
 
 	select {
 	case <-ctx.Done():
@@ -114,7 +111,6 @@ func runFront() error {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_ = apiSrv.Shutdown(sctx)
 	_ = acmeSrv.Shutdown(sctx)
 	_ = smtpSrv.Shutdown(sctx)
 	_ = healthSrv.Shutdown(sctx)
@@ -130,17 +126,6 @@ func proxyTo(hostport string) http.Handler {
 		http.Error(w, "core unreachable", http.StatusBadGateway)
 	}
 	return p
-}
-
-// deviceAPIProxy forwards the Device API's routes, and nothing else, to core.
-// core's operator routes stay reachable only through the shim.
-func deviceAPIProxy(coreAPI string) http.Handler {
-	p := proxyTo(coreAPI)
-	mux := http.NewServeMux()
-	for _, r := range deviceapi.Routes() {
-		mux.Handle(r.Pattern, p)
-	}
-	return mux
 }
 
 // frontCertTiming is how often front asks core for the chain. Zero values are

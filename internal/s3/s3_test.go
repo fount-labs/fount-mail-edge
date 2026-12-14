@@ -25,6 +25,26 @@ type fakeBucket struct {
 	objs map[string][]byte
 
 	raced bool // answer writes with S3's 409 for a concurrent conditional write
+
+	versions map[string][][]byte // a versioned bucket's history per key, oldest first
+	pages    bool                // list versions as truncated
+}
+
+// listVersions lists every key under prefix newest version first, as S3 does.
+func (f *fakeBucket) listVersions(w http.ResponseWriter, r *http.Request) {
+	prefix := r.URL.Query().Get("prefix")
+	var b strings.Builder
+	fmt.Fprintf(&b, `<?xml version="1.0"?><ListVersionsResult><IsTruncated>%t</IsTruncated>`, f.pages)
+	for k, vs := range f.versions {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		for i := len(vs) - 1; i >= 0; i-- {
+			fmt.Fprintf(&b, `<Version><Key>%s</Key><VersionId>v%d</VersionId><IsLatest>%t</IsLatest></Version>`, k, i, i == len(vs)-1)
+		}
+	}
+	b.WriteString(`</ListVersionsResult>`)
+	_, _ = io.WriteString(w, b.String())
 }
 
 func etag(b []byte) string { return fmt.Sprintf(`"%x"`, sha256.Sum256(b)) }
@@ -44,6 +64,19 @@ func (f *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		if r.URL.Query().Get("list-type") == "2" {
 			f.list(w, r)
+			return
+		}
+		if _, ok := r.URL.Query()["versions"]; ok {
+			f.listVersions(w, r)
+			return
+		}
+		if id := r.URL.Query().Get("versionId"); id != "" {
+			var i int
+			if _, err := fmt.Sscanf(id, "v%d", &i); err != nil || i >= len(f.versions[key]) {
+				http.Error(w, "no such version", http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(f.versions[key][i])
 			return
 		}
 		b, ok := f.objs[key]
@@ -283,5 +316,42 @@ func TestNewValidates(t *testing.T) {
 		if _, err := New(cfg); err == nil {
 			t.Errorf("New(%+v) should have failed", cfg)
 		}
+	}
+}
+
+// FirstVersion reads the oldest version of a key: what the edge wrote to the boot
+// log, not a later version put over it.
+func TestFirstVersion(t *testing.T) {
+	c, fb := newTestClient(t)
+	ctx := context.Background()
+	fb.versions = map[string][][]byte{
+		"boots/ab":    {[]byte("original"), []byte("put over it")},
+		"boots/abcd":  {[]byte("another key under the prefix")},
+		"boots/other": {[]byte("x")},
+	}
+	got, err := c.FirstVersion(ctx, "boots/ab")
+	if err != nil || string(got) != "original" {
+		t.Fatalf("FirstVersion = %q, %v", got, err)
+	}
+	if _, err := c.FirstVersion(ctx, "boots/none"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	fb.pages = true
+	if _, err := c.FirstVersion(ctx, "boots/ab"); err == nil {
+		t.Fatal("a truncated listing picked a version")
+	}
+}
+
+// A body past the bound is an error, not a truncated object.
+func TestGetIsBounded(t *testing.T) {
+	c, fb := newTestClient(t)
+	c.maxGet = 8
+	fb.objs["k"] = []byte("12345678")
+	if got, err := c.Get(context.Background(), "k"); err != nil || string(got) != "12345678" {
+		t.Fatalf("at the bound: %q, %v", got, err)
+	}
+	fb.objs["k"] = []byte("123456789")
+	if _, err := c.Get(context.Background(), "k"); err == nil {
+		t.Fatal("read past the bound")
 	}
 }

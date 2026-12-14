@@ -66,35 +66,6 @@ func TestTaggedRecipientOfALapsedMailboxIsExpired(t *testing.T) {
 	}
 }
 
-// "fount+<token>" is a proof reply even when a mailbox named "fount" exists: a
-// wrong token is unknown, not mail for that mailbox.
-func TestProofTagTakesPrecedence(t *testing.T) {
-	f := newOwnerFixture(t)
-	f.set(t, f.id, 1, "jane@example.com")
-	f.queueProofMail(t, "jane@example.com")
-	ctx := context.Background()
-	if err := f.s.Upsert(ctx, newKeyset(t).record(f.s.MailboxID("fount@fountbox.com"))); err != nil {
-		t.Fatal(err)
-	}
-	if st, _ := f.s.Status(ctx, "fount+wrong@fountbox.com"); st != smtp.RecipientUnknown {
-		t.Fatalf("wrong proof token: %v, want Unknown", st)
-	}
-	next := &countingStorer{}
-	if _, err := f.s.ProofIntake(next).Put(ctx, store.Envelope{Recipient: "fount+wrong@fountbox.com"}, nil); !errors.Is(err, store.ErrNoRecipient) || next.n != 0 {
-		t.Fatalf("wrong proof token Put: %v, stored %d", err, next.n)
-	}
-	ns := pending(t, f.s)
-	if len(ns) != 1 {
-		t.Fatalf("pending %+v", ns)
-	}
-	if st, _ := f.s.Status(ctx, ns[0].ReplyTo); st != smtp.RecipientAccepting {
-		t.Fatalf("right proof token: %v, want Accepting", st)
-	}
-	if _, err := f.s.ProofIntake(next).Put(ctx, store.Envelope{Recipient: ns[0].ReplyTo}, nil); err != nil || next.n != 0 {
-		t.Fatalf("right proof token Put: %v, stored %d", err, next.n)
-	}
-}
-
 // Mail to a tagged address is stored in the untagged mailbox, on its sequence,
 // and the sealed envelope keeps the tag for the device to read.
 func TestTaggedMailKeepsItsTagInTheSealedEnvelope(t *testing.T) {

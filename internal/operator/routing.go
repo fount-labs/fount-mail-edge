@@ -20,11 +20,10 @@ import (
 type State string
 
 const (
-	StateNoKeys     State = "waiting-for-keys"
-	StateNoObject   State = "no-routing-object"  // waiting for init or restore
-	StateCorrupt    State = "routing-unreadable" // waiting for a restore with replace
-	StateServing    State = "serving"
-	StateRestarting State = "restarting"
+	StateNoKeys   State = "waiting-for-keys"
+	StateNoObject State = "no-routing-object"  // waiting for init or restore
+	StateCorrupt  State = "routing-unreadable" // waiting for a restore with replace
+	StateServing  State = "serving"
 )
 
 var (
@@ -55,15 +54,17 @@ type ProvisionPayload struct {
 }
 
 // RestorePayload installs a routing backup. Without Write it only verifies the
-// backup and reports what it holds.
+// backup and reports what it holds. The signing boot's record comes from the
+// boot log, never from the payload (security review 2026-12-14, H1). An older
+// edgectl's boot_record is ignored.
 type RestorePayload struct {
 	Backup []byte `json:"backup"`
-	// BootRecord is the signing boot's record, if edge/boots no longer has it.
-	BootRecord []byte `json:"boot_record,omitempty"`
 	// SkipSequences moves every counter forward; see routing.Restore.
 	SkipSequences uint64 `json:"skip_sequences"`
 	Write         bool   `json:"write"`
-	Replace       bool   `json:"replace"`
+	// Replace overwrites an object that won't decrypt or parse. A readable one
+	// is never replaced.
+	Replace bool `json:"replace"`
 }
 
 // RestoreResult is what the backup held, and whether it was installed.
@@ -72,13 +73,22 @@ type RestoreResult struct {
 	Generation int    `json:"generation"`
 	Mailboxes  int    `json:"mailboxes"`
 	Sequences  uint64 `json:"sequence_total"`
-	Written    bool   `json:"written"`
-	Restarting bool   `json:"restarting"`
+	// CoordinatorGeneration is the backup's recorded coordinator generation, 0
+	// for none. It's verified again when the edge loads the object.
+	CoordinatorGeneration uint64 `json:"coordinator_generation"`
+	Written               bool   `json:"written"`
+}
+
+// BootLog reads the write-once boot log (S3_BOOT_LOG_BUCKET). *s3.Client
+// implements it.
+type BootLog interface {
+	FirstVersion(ctx context.Context, key string) ([]byte, error)
 }
 
 // Backend is what the routing operations need once the edge has its keys.
 type Backend struct {
 	Blobs          routing.Blobs
+	BootLog        BootLog // nil leaves restore unable to verify a backup
 	RoutingDataKey []byte
 	MailDomain     string
 }
@@ -87,18 +97,16 @@ type Backend struct {
 // that would otherwise need someone outside the enclave to hold its keys. One
 // operation runs at a time.
 type Routing struct {
-	mu      sync.Mutex
-	state   State
-	be      Backend
-	live    *routing.Store
-	keylog  store.KeyLog
-	drain   func(context.Context)
-	loaded  chan struct{} // an init or restore made the object loadable
-	restart chan struct{} // closed when the edge must restart to load a restore
+	mu     sync.Mutex
+	state  State
+	be     Backend
+	live   *routing.Store
+	keylog store.KeyLog
+	loaded chan struct{} // an init or restore made the object loadable
 }
 
 func NewRouting() *Routing {
-	return &Routing{state: StateNoKeys, loaded: make(chan struct{}, 1), restart: make(chan struct{})}
+	return &Routing{state: StateNoKeys, loaded: make(chan struct{}, 1)}
 }
 
 func (r *Routing) State() State {
@@ -106,10 +114,6 @@ func (r *Routing) State() State {
 	defer r.mu.Unlock()
 	return r.state
 }
-
-// Restart is closed when a restore has replaced the object a serving edge loaded.
-// The edge then exits, and its restart policy boots it against the restored one.
-func (r *Routing) Restart() <-chan struct{} { return r.restart }
 
 // Load opens the routing object, and waits for an operator if it's missing or
 // unreadable rather than exiting: a restart would come back to the same state,
@@ -143,12 +147,11 @@ func (r *Routing) Load(ctx context.Context, be Backend, open func(context.Contex
 	}
 }
 
-// Serve records the loaded store. drain stops SMTP and the Device API, for a
-// restore that replaces the object this edge is serving from.
-func (r *Routing) Serve(live *routing.Store, keylog store.KeyLog, drain func(context.Context)) {
+// Serve records the loaded store.
+func (r *Routing) Serve(live *routing.Store, keylog store.KeyLog) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.live, r.keylog, r.drain = live, keylog, drain
+	r.live, r.keylog = live, keylog
 	r.state = StateServing
 }
 
@@ -159,7 +162,7 @@ func (r *Routing) Init(ctx context.Context) error {
 	defer r.mu.Unlock()
 	switch r.state {
 	case StateNoObject:
-	case StateNoKeys, StateRestarting:
+	case StateNoKeys:
 		return ErrNotReady
 	default:
 		return routing.ErrObjectExists
@@ -190,20 +193,23 @@ func (r *Routing) Provision(ctx context.Context, p ProvisionPayload) ([]byte, er
 	return r.live.Create(ctx, m)
 }
 
-// Restore verifies a backup and, with Write, installs it. A serving edge stops
-// taking mail first, and restarts afterwards, because what it holds in memory is
-// the state the restore is undoing.
+// Restore verifies a backup and, with Write, installs it into an edge that has
+// no object, or one it can't read. A serving edge only verifies: restoring
+// under it once let the operator key alone roll back live state (security
+// review 2026-12-14, H1). To restore over a readable object, remove it in S3 and
+// restart the edge (docs/RESTORE.md), so it takes the AWS account and the
+// operator key together.
 func (r *Routing) Restore(ctx context.Context, p RestorePayload) (RestoreResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state == StateNoKeys || r.state == StateRestarting {
+	if r.state == StateNoKeys {
 		return RestoreResult{}, ErrNotReady
 	}
 	bootID, err := routing.BackupBootID(p.Backup)
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("%w: %w", errBadPayload, err)
 	}
-	record, err := bootRecord(ctx, r.be.Blobs, p.BootRecord, hex.EncodeToString(bootID))
+	record, err := bootRecord(ctx, r.be.BootLog, hex.EncodeToString(bootID))
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -216,28 +222,23 @@ func (r *Routing) Restore(ctx context.Context, p RestorePayload) (RestoreResult,
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("%w: %w", errBadPayload, err)
 	}
-	res := RestoreResult{BootID: hex.EncodeToString(bootID), Generation: sum.Generation, Mailboxes: sum.Mailboxes, Sequences: sum.Sequences}
+	res := RestoreResult{BootID: hex.EncodeToString(bootID), Generation: sum.Generation, Mailboxes: sum.Mailboxes,
+		Sequences: sum.Sequences, CoordinatorGeneration: sum.CoordinatorGeneration}
 	if !p.Write {
 		return res, nil
 	}
-	if r.state != StateNoObject && !p.Replace {
+	switch {
+	case r.state == StateServing:
+		return res, fmt.Errorf("%w: the edge is serving a readable object; remove it and restart the edge first (docs/RESTORE.md)", ErrWrongState)
+	case r.state == StateCorrupt && !p.Replace:
 		return res, routing.ErrObjectExists
-	}
-	if r.state == StateServing {
-		log.Printf("operator: draining SMTP and the Device API for a restore")
-		r.drain(ctx)
-		r.state = StateRestarting
-		defer close(r.restart) // even on failure: nothing is serving any more
-		res.Restarting = true
 	}
 	sum, err = rs.Apply(ctx, r.be.Blobs)
 	if err != nil {
 		return res, err
 	}
 	res.Generation, res.Sequences, res.Written = sum.Generation, sum.Sequences, true
-	if !res.Restarting {
-		r.signalLoaded()
-	}
+	r.signalLoaded()
 	return res, nil
 }
 
@@ -248,15 +249,17 @@ func (r *Routing) signalLoaded() {
 	}
 }
 
-// bootRecord finds the key that signed a backup: the copy the operator sent, when
-// edge/boots no longer has it, and otherwise the mail bucket's.
-func bootRecord(ctx context.Context, blobs store.Blobs, sent []byte, bootID string) (store.Boot, error) {
-	raw := sent
-	if raw == nil {
-		var err error
-		if raw, err = blobs.Get(ctx, "edge/boots/"+bootID); err != nil {
-			return store.Boot{}, fmt.Errorf("boot record %s: %w", bootID, err)
-		}
+// bootRecord finds the key that signed a backup: the first version of its boot's
+// record in the boot log, which no one can change or delete within its
+// retention. The copy under edge/boots in the mail bucket, or one the operator
+// sends, is whatever someone with that bucket or the operator key wrote.
+func bootRecord(ctx context.Context, log BootLog, bootID string) (store.Boot, error) {
+	if log == nil {
+		return store.Boot{}, fmt.Errorf("%w: no boot log to verify the backup against", ErrNotReady)
+	}
+	raw, err := log.FirstVersion(ctx, "boots/"+bootID)
+	if err != nil {
+		return store.Boot{}, fmt.Errorf("boot record %s in the boot log: %w", bootID, err)
 	}
 	var b store.Boot
 	if err := json.Unmarshal(raw, &b); err != nil {

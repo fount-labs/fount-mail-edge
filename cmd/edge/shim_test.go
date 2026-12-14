@@ -119,7 +119,7 @@ func TestShimPathsAreServed(t *testing.T) {
 }
 
 // The Device API on the shim's port answers 503 until storage loads, then serves
-// the API, and goes back to 503 while a restore drains.
+// the API, and goes back to 503 if it's unset.
 func TestShimPortServesDeviceAPIOnceSet(t *testing.T) {
 	late := &lateHandler{}
 	h := health(certs.NewManager(), nil, late)
@@ -143,6 +143,6 @@ func TestShimPortServesDeviceAPIOnceSet(t *testing.T) {
 	}
 	late.set(nil)
 	if got := get("/mail"); got != http.StatusServiceUnavailable {
-		t.Fatalf("draining: %d, want 503", got)
+		t.Fatalf("unset: %d, want 503", got)
 	}
 }

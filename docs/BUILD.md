@@ -80,6 +80,9 @@ The running edge adds it at once.
    `gateway/deploy.sh a vX.Y.Z` and `gateway/deploy.sh b vX.Y.Z` in parallel. Done when both
    answer `220` on port 25 and `/ready` is 200.
 
+Requiring the tunnel key and dropping the 8080 tunnel take two releases and a gateway change
+in between. See `docs/TUNNEL-AUTH.md`.
+
 ## Verify
 
 ```sh

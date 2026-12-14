@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -162,5 +163,29 @@ func TestPostCarriesRetryAfter(t *testing.T) {
 	var asked interface{ RetryAfter() time.Duration }
 	if !errors.As(fmt.Errorf("newOrder: %w", err), &asked) || asked.RetryAfter() != time.Hour {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// An answer past the bound is an error, not a buffer the CA sizes.
+func TestPostIsBounded(t *testing.T) {
+	pemBytes, _ := testAccountPEM(t)
+	i, err := NewIssuer(pemBytes, "https://example/dir", NewChallenges())
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := maxACMEBody
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(make([]byte, size))
+	}))
+	defer srv.Close()
+	i.http = srv.Client()
+	i.nonce = "n"
+	if _, _, err := i.post(context.Background(), srv.URL, map[string]any{}); err != nil {
+		t.Fatalf("at the bound: %v", err)
+	}
+	size++
+	i.nonce = "n"
+	if _, _, err := i.post(context.Background(), srv.URL, map[string]any{}); err == nil || !strings.Contains(err.Error(), "over") {
+		t.Fatalf("past the bound: %v", err)
 	}
 }

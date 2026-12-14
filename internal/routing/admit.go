@@ -35,8 +35,6 @@ import (
 //     A handle record under the coordinator is gated anyway: the coordinator runs
 //     jobs from the mailboxes it enrolls, and an agent made before 2026-11-20
 //     could be the bare handle.
-//   - "fount+<token>" owner-proof replies never get here: ProofIntake takes them
-//     before the store.
 //   - A recipient no record claims: the store refuses it as no such user.
 
 // AdmitSender is the store's SenderGate (store.WithSenderGate): nil to store the
@@ -45,9 +43,6 @@ import (
 // DNS failed for one of the owner's signatures, so the sender retries. An owner's
 // mail to a paused agent is store.ErrAgentPaused.
 func (s *Store) AdmitSender(ctx context.Context, recipient string, check []byte) error {
-	if _, ok := proofTag(recipient); ok {
-		return nil
-	}
 	recipient = normalize(recipient)
 	base, _, ok := untagged(recipient)
 	if !ok {
@@ -117,9 +112,6 @@ func (s *Store) AdmitSequence(ctx context.Context, mailboxID []byte, recipient s
 
 // decide is the gate on the copy in hand, for any recipient. Caller holds s.mu.
 func (s *Store) decide(recipient string, check []byte) error {
-	if _, ok := proofTag(recipient); ok {
-		return nil
-	}
 	recipient = normalize(recipient)
 	base, _, ok := untagged(recipient)
 	if !ok {

@@ -423,6 +423,14 @@ func bodyLimit(pattern string) int {
 
 func (a *API) guard(rt route, limit int, fence bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Refuse what the headers alone show is unsigned or stale before reading
+		// up to limit bytes (34 MiB on /send) from someone with no key.
+		if rt.by != sigNone {
+			if err := a.precheck(rt.by, r); err != nil {
+				writeErr(w, nonceStatus(err), err.Error())
+				return
+			}
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 		if err != nil || len(body) > limit {
 			writeErr(w, http.StatusRequestEntityTooLarge, "body too large")
@@ -469,6 +477,55 @@ func nonceStatus(err error) int {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusUnauthorized
+}
+
+// precheck runs authorize's checks that need no body: the headers are there and
+// well formed, the timestamp is in the window, and a per-mailbox key id names a
+// key routing holds. authorize repeats them; the signature itself needs the body.
+func (a *API) precheck(class signer, r *http.Request) error {
+	tsRaw, nonce := r.Header.Get("Fount-Timestamp"), r.Header.Get("Fount-Nonce")
+	if tsRaw == "" || nonce == "" {
+		return fmt.Errorf("missing signature headers")
+	}
+	if len(nonce) > maxNonceBytes {
+		return fmt.Errorf("nonce too long")
+	}
+	ts, err := strconv.ParseInt(tsRaw, 10, 64)
+	if err != nil {
+		return fmt.Errorf("bad timestamp")
+	}
+	if d := time.Since(time.Unix(ts, 0)); d > timestampSkew || d < -timestampSkew {
+		return fmt.Errorf("timestamp outside window")
+	}
+	if class == sigPasskey {
+		return nil
+	}
+	sig := r.Header.Get("Fount-Signature")
+	if sig == "" {
+		return fmt.Errorf("missing signature headers")
+	}
+	if _, err := base64.StdEncoding.DecodeString(sig); err != nil {
+		return fmt.Errorf("bad signature encoding")
+	}
+	switch class {
+	case sigEntitlement, sigNewKeys:
+		if r.Header.Get("Fount-Entitlement") == "" {
+			return fmt.Errorf("missing entitlement")
+		}
+	case sigCoordinator, sigCoordinatorClaim:
+	default:
+		keyID := r.Header.Get("Fount-Key-Id")
+		if keyID == "" {
+			return fmt.Errorf("missing key id")
+		}
+		if a.resolver == nil {
+			return fmt.Errorf("no key registered for %s (storage not yet live)", class)
+		}
+		if _, ok := a.resolver.Resolve(class, keyID); !ok {
+			return fmt.Errorf("unknown %s key", class)
+		}
+	}
+	return nil
 }
 
 // authorize checks the timestamp window, the request signature, and the nonce. It

@@ -164,11 +164,11 @@ func TestAgentCheckErrorsAreTemporary(t *testing.T) {
 }
 
 // The base address isn't an agent and keeps today's behaviour, and the gate has
-// no view on addresses nobody holds or on proof replies.
+// no view on addresses nobody holds.
 func TestNonAgentsAreNotGated(t *testing.T) {
 	f, _ := agentFixture(t)
 	stranger := signedMail("mallory@example.org", "smith@fountbox.com", "example.org")
-	for _, rcpt := range []string{"smith@fountbox.com", "smith+t@fountbox.com", "nobody@fountbox.com", "fount+abc@fountbox.com"} {
+	for _, rcpt := range []string{"smith@fountbox.com", "smith+t@fountbox.com", "nobody@fountbox.com"} {
 		if err := f.s.AdmitSender(context.Background(), rcpt, stranger); err != nil {
 			t.Fatalf("%s: %v", rcpt, err)
 		}
@@ -180,7 +180,7 @@ func TestNonAgentsAreNotGated(t *testing.T) {
 func TestCoordinatedHandleIsGated(t *testing.T) {
 	ctx := context.Background()
 	f, _ := agentFixture(t)
-	if err := f.s.EnrollCoordinator(ctx, f.id, 1, []byte(edKey(t).Public().(ed25519.PublicKey))); err != nil {
+	if err := f.s.EnrollCoordinator(ctx, f.id, certFor(t, 1, edKey(t).Public().(ed25519.PublicKey))); err != nil {
 		t.Fatal(err)
 	}
 	f.set(t, f.id, 1, "jane@example.com")

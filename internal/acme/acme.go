@@ -261,6 +261,10 @@ func (i *Issuer) solveHTTP01(ctx context.Context, authzURL string) error {
 
 // --- ACME plumbing ---------------------------------------------------------
 
+// maxACMEBody bounds every answer from the CA. The largest is a certificate
+// chain, a few KB; a directory, order or account is smaller.
+const maxACMEBody = 1 << 20
+
 func (i *Issuer) loadDirectory(ctx context.Context) error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, i.directory, nil)
 	res, err := i.http.Do(req)
@@ -272,7 +276,7 @@ func (i *Issuer) loadDirectory(ctx context.Context) error {
 		return fmt.Errorf("directory answered %s", res.Status)
 	}
 	var d directoryURLs
-	if err := json.NewDecoder(res.Body).Decode(&d); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxACMEBody)).Decode(&d); err != nil {
 		return err
 	}
 	if d.NewNonce == "" || d.NewAccount == "" {
@@ -356,8 +360,14 @@ func (i *Issuer) post(ctx context.Context, url string, payload any) (http.Header
 		if err != nil {
 			return nil, nil, err
 		}
-		body, _ := io.ReadAll(res.Body)
+		body, err := io.ReadAll(io.LimitReader(res.Body, maxACMEBody+1))
 		res.Body.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(body) > maxACMEBody {
+			return nil, nil, fmt.Errorf("%s: answer over %d bytes", url, maxACMEBody)
+		}
 		if n := res.Header.Get("Replay-Nonce"); n != "" {
 			i.nonce = n
 		}

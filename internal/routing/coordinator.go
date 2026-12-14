@@ -6,7 +6,10 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"log"
 	"time"
+
+	"github.com/fount-labs/fount-mail-edge/internal/generation"
 )
 
 // Coordinator is the newest Cloud coordinator generation the edge has seen
@@ -15,10 +18,26 @@ import (
 // kept in the routing object, so it survives a reboot and a newer edge can't
 // fall back to an older generation. There is one at a time, for every mailbox
 // enrolled under a coordinator.
+//
+// Certificate is the whole signed certificate, and every load verifies it
+// against COORDINATOR_AUTHORITY_KEY (verifyCoordinator). Generation and Key
+// alone were trusted as stored, so anything that once wrote them, such as an
+// older release trusting another authority key, held the coordinator for good
+// (security review 2026-12-14, C1).
 type Coordinator struct {
-	Generation uint64 `json:"generation"`
-	Key        []byte `json:"key"` // Ed25519 public key
+	Generation  uint64 `json:"generation"`
+	Key         []byte `json:"key"` // Ed25519 public key
+	Certificate string `json:"certificate,omitempty"`
 }
+
+// MaxGenerationStep is the furthest one certificate moves a recorded
+// generation. The vault moves it by one per coordinator boot, and boots at
+// most one every 10 minutes after a burst of 4, and every boot presents
+// itself here, so 1024 is a week of boots that all failed to reach the edge.
+// Without a bound, one certificate for generation 2^64-1 would leave no
+// successor; with it, getting there takes 2^54 certificates. With no
+// generation recorded any verified one is taken.
+const MaxGenerationStep = 1024
 
 // The generation errors the Device API tells apart.
 var (
@@ -32,7 +51,50 @@ var (
 	// ErrCoordinated means a device key or passkey tried to change a mailbox
 	// enrolled under a coordinator, which only the coordinator's key may.
 	ErrCoordinated = errors.New("routing: mailbox is under a coordinator")
+	// ErrGenerationJump means a certificate moves the generation more than
+	// MaxGenerationStep past the recorded one.
+	ErrGenerationJump = errors.New("routing: certificate moves the generation too far")
+	// ErrBadCertificate means a certificate doesn't verify against the
+	// authority key, or there is none.
+	ErrBadCertificate = errors.New("routing: generation certificate does not verify")
 )
+
+// WithCoordinatorAuthority sets COORDINATOR_AUTHORITY_KEY, the Cloud vault's
+// key that signs generation certificates. Without it no coordinator is
+// recorded or loaded.
+func WithCoordinatorAuthority(k ed25519.PublicKey) Option {
+	return func(s *Store) { s.authority = bytes.Clone(k) }
+}
+
+// verifyCoordinator drops a loaded coordinator whose certificate is missing,
+// doesn't verify, or names another generation or key than the record. The
+// mailboxes stay enrolled: their device keys stay refused, and the
+// coordinator's calls answer unknown_generation until it presents its
+// certificate again, which the coordinator does on that answer. Mail keeps
+// arriving meanwhile.
+func (s *Store) verifyCoordinator(data *Data) {
+	c := data.Coordinator
+	if c == nil {
+		return
+	}
+	cert, err := generation.Verify(c.Certificate, s.authority)
+	if err == nil && (cert.Generation != c.Generation || !bytes.Equal(cert.Key, c.Key)) {
+		err = errors.New("certificate doesn't match the record")
+	}
+	if err != nil {
+		log.Printf("routing: dropping coordinator generation %d: %v; it must present its certificate again", c.Generation, err)
+		data.Coordinator = nil
+	}
+}
+
+// coordinatorCert verifies a certificate for recording.
+func (s *Store) coordinatorCert(token string) (generation.Cert, error) {
+	c, err := generation.Verify(token, s.authority)
+	if err != nil {
+		return generation.Cert{}, errors.Join(ErrBadCertificate, err)
+	}
+	return c, nil
+}
 
 // CurrentCoordinator returns the newest generation and its key, or ok=false if
 // no coordinator has enrolled.
@@ -53,21 +115,26 @@ func (s *Store) Coordinated(mailboxID []byte) bool {
 	return ok && m.Coordinated
 }
 
-// AdvanceCoordinator records a verified generation certificate. A lower
-// generation is ErrStaleGeneration, the same generation with another key is
-// ErrGenerationConflict, and the current one again changes nothing.
-func (s *Store) AdvanceCoordinator(ctx context.Context, gen uint64, key []byte) error {
+// AdvanceCoordinator records a generation certificate, which must verify
+// (ErrBadCertificate). A lower generation is ErrStaleGeneration, the same
+// generation with another key is ErrGenerationConflict, one too far ahead is
+// ErrGenerationJump, and the current one again changes nothing.
+func (s *Store) AdvanceCoordinator(ctx context.Context, certificate string) error {
+	cert, err := s.coordinatorCert(certificate)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refresh(ctx); err != nil {
 		return err
 	}
-	changed, err := s.checkGeneration(gen, key)
+	changed, err := s.checkGeneration(cert.Generation, cert.Key)
 	if err != nil || !changed {
 		return err
 	}
 	prev := s.data.Coordinator
-	s.data.Coordinator = &Coordinator{Generation: gen, Key: bytes.Clone(key)}
+	s.data.Coordinator = newCoordinator(cert, certificate)
 	if err := s.persist(ctx); err != nil {
 		s.data.Coordinator = prev
 		return err
@@ -75,9 +142,14 @@ func (s *Store) AdvanceCoordinator(ctx context.Context, gen uint64, key []byte) 
 	return nil
 }
 
-// EnrollCoordinator puts a mailbox under the coordinator generation gen, after
-// AdvanceCoordinator's checks, in one write. ErrNoMailbox if it's absent.
-func (s *Store) EnrollCoordinator(ctx context.Context, mailboxID []byte, gen uint64, key []byte) error {
+// EnrollCoordinator puts a mailbox under the certificate's coordinator
+// generation, after AdvanceCoordinator's checks, in one write. ErrNoMailbox if
+// it's absent.
+func (s *Store) EnrollCoordinator(ctx context.Context, mailboxID []byte, certificate string) error {
+	cert, err := s.coordinatorCert(certificate)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refresh(ctx); err != nil {
@@ -87,7 +159,7 @@ func (s *Store) EnrollCoordinator(ctx context.Context, mailboxID []byte, gen uin
 	if !ok {
 		return ErrNoMailbox
 	}
-	changed, err := s.checkGeneration(gen, key)
+	changed, err := s.checkGeneration(cert.Generation, cert.Key)
 	if err != nil {
 		return err
 	}
@@ -95,7 +167,9 @@ func (s *Store) EnrollCoordinator(ctx context.Context, mailboxID []byte, gen uin
 		return nil
 	}
 	prevCoord, prevMb := s.data.Coordinator, *m
-	s.data.Coordinator = &Coordinator{Generation: gen, Key: bytes.Clone(key)}
+	if changed {
+		s.data.Coordinator = newCoordinator(cert, certificate)
+	}
 	m.Coordinated = true
 	// The coordinator is now the mailbox's only authority (security review
 	// 2026-11-19, H1): the owner-change key and passkey a device registered
@@ -117,12 +191,20 @@ func (m *Mailbox) holdsDeviceAuthority() bool {
 	return len(m.OwnerChangeKey) > 0 || len(m.PasskeyKey) > 0
 }
 
+func newCoordinator(c generation.Cert, certificate string) *Coordinator {
+	return &Coordinator{Generation: c.Generation, Key: bytes.Clone(c.Key), Certificate: certificate}
+}
+
 // checkGeneration reports whether gen/key moves the coordinator on. Caller holds
 // s.mu.
 func (s *Store) checkGeneration(gen uint64, key []byte) (bool, error) {
 	c := s.data.Coordinator
 	switch {
-	case c == nil || gen > c.Generation:
+	case c == nil:
+		return true, nil
+	case gen > c.Generation && gen-c.Generation > MaxGenerationStep:
+		return false, ErrGenerationJump
+	case gen > c.Generation:
 		return true, nil
 	case gen < c.Generation:
 		return false, ErrStaleGeneration
