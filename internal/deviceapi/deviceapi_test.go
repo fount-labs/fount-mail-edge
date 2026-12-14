@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -203,5 +204,33 @@ func TestNonceCacheRecoversAfterRetention(t *testing.T) {
 	c.pruned = time.Time{}
 	if err := c.useOnce("new", time.Now()); err != nil {
 		t.Fatalf("expired entry still held the slot: %v", err)
+	}
+}
+
+// readSpy records whether anything read the request body.
+type readSpy struct{ read bool }
+
+func (r *readSpy) Read([]byte) (int, error) { r.read = true; return 0, io.EOF }
+
+// What the headers alone refuse is refused before the body is read.
+func TestUnsignedBodyIsNeverRead(t *testing.T) {
+	api, priv, keyID := newTestAPI(t)
+	for name, mod := range map[string]func(*http.Request){
+		"no headers": func(r *http.Request) { r.Header = http.Header{} },
+		"stale": func(r *http.Request) {
+			r.Header.Set("Fount-Timestamp", strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10))
+		},
+		"unknown key": func(r *http.Request) { r.Header.Set("Fount-Key-Id", "wrong-key") },
+		"bad sig":     func(r *http.Request) { r.Header.Set("Fount-Signature", "!!") },
+	} {
+		req := signedRequest(t, priv, keyID, "POST", "/entitlement", []byte(`{}`), time.Now(), "n-"+name)
+		mod(req)
+		spy := &readSpy{}
+		req.Body = io.NopCloser(spy)
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || spy.read {
+			t.Errorf("%s: %d, body read %v; want 401 unread", name, rec.Code, spy.read)
+		}
 	}
 }

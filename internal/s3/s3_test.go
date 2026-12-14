@@ -341,3 +341,17 @@ func TestFirstVersion(t *testing.T) {
 		t.Fatal("a truncated listing picked a version")
 	}
 }
+
+// A body past the bound is an error, not a truncated object.
+func TestGetIsBounded(t *testing.T) {
+	c, fb := newTestClient(t)
+	c.maxGet = 8
+	fb.objs["k"] = []byte("12345678")
+	if got, err := c.Get(context.Background(), "k"); err != nil || string(got) != "12345678" {
+		t.Fatalf("at the bound: %q, %v", got, err)
+	}
+	fb.objs["k"] = []byte("123456789")
+	if _, err := c.Get(context.Background(), "k"); err == nil {
+		t.Fatal("read past the bound")
+	}
+}
