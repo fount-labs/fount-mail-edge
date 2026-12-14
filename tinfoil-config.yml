@@ -59,7 +59,7 @@ containers:
   # routing data. No TLS key, no send key, no tunnelled port but 8080, which the
   # shim and the gateway's /ready check reach.
   - name: mail-core
-    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:67b2df81214f78627d0b0c6045ddf8cd281663003df84e59ba0ff144e0708f79" # set by release
+    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:22561a1651621c03b3d9e35fbb45ef9ceed1a6ece8acaa4cd5e22ca674d4c697" # set by release
     command: ["core"]
     networks: [edge, internal, frontlink, sendnet]
     keys: [mail-sign, transfer]
@@ -98,7 +98,7 @@ containers:
   # per-boot RSA STARTTLS key, which mail-tls endorses (docs/DESIGN.md "Edge keys"). Its one network is closed and
   # reaches only mail-core.
   - name: mail-front
-    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:67b2df81214f78627d0b0c6045ddf8cd281663003df84e59ba0ff144e0708f79" # set by release
+    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:22561a1651621c03b3d9e35fbb45ef9ceed1a6ece8acaa4cd5e22ca674d4c697" # set by release
     command: ["front"]
     networks: [frontlink]
     keys: [mail-tls]
@@ -130,7 +130,7 @@ containers:
   # 98fcffaa…3480), the relay address and pins, the DKIM selector and the
   # enable flag here, and adds the relay host to sendout.
   - name: mail-send
-    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:67b2df81214f78627d0b0c6045ddf8cd281663003df84e59ba0ff144e0708f79" # set by release
+    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:22561a1651621c03b3d9e35fbb45ef9ceed1a6ece8acaa4cd5e22ca674d4c697" # set by release
     command: ["send"]
     networks: [sendnet, sendout]
     keys: [send-transfer]
@@ -155,7 +155,7 @@ containers:
       - SEND_ENABLED: "1"
 
   - name: forwarder
-    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:67b2df81214f78627d0b0c6045ddf8cd281663003df84e59ba0ff144e0708f79" # set by release, same digest as mail-edge
+    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:22561a1651621c03b3d9e35fbb45ef9ceed1a6ece8acaa4cd5e22ca674d4c697" # set by release, same digest as mail-edge
     networks: [internal, storage]
     command: ["egress-forward"]
     restart: always
