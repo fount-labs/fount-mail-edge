@@ -90,13 +90,13 @@ func etagOf(d []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func newRoutingStore(t *testing.T) (*routing.Store, *memBlobs) {
+func newRoutingStore(t *testing.T, opts ...routing.Option) (*routing.Store, *memBlobs) {
 	t.Helper()
 	blobs := newMemBlobs()
 	if err := routing.Initialize(context.Background(), blobs, []byte("test-routing-data-key")); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := routing.New(context.Background(), blobs, []byte("test-routing-data-key"), []byte("test-mac-key"))
+	rt, err := routing.New(context.Background(), blobs, []byte("test-routing-data-key"), []byte("test-mac-key"), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

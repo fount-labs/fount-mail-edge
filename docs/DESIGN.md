@@ -240,13 +240,26 @@ moves the number on with every restore and upgrade. The certificate is
 `{"generation": N, "coordinator_key": "<base64 32 bytes>", "issued_at": unix}` and the
 signature is Ed25519 over `"fount-coordinator-generation/v1\n" || json`, by the key in
 `COORDINATOR_AUTHORITY_KEY`. Without that key the coordinator routes answer 501. The edge keeps
-the highest generation it has seen in the routing object, so a reboot doesn't forget it.
+the highest generation it has seen in the routing object, with its whole certificate, so a
+reboot doesn't forget it.
+
+Every load of the routing object verifies that certificate again against
+`COORDINATOR_AUTHORITY_KEY` (security review 2026-12-14, C1). A recorded generation with no
+certificate (written before v0.16.0), one that doesn't verify, or one that doesn't match its
+record is dropped: mail keeps arriving, enrolled mailboxes stay enrolled and their device keys
+stay refused, and every coordinator call answers 409 `unknown_generation` until the coordinator
+presents its certificate again, which is what it does on that answer. The next verified
+certificate is then taken at any generation. Once one is recorded, one certificate moves it at
+most 1024 (`routing.MaxGenerationStep`): the vault moves it one per coordinator boot and allows a
+boot every 10 minutes, so that is a week of boots that never reached the edge, while a single
+certificate for 2^64-1, which would leave no successor, is refused with 409 `generation_jump`.
 
 - `POST /coordinator/generation`, body `{"certificate": "..."}`, signed by the key the
   certificate names, with `Fount-Key-Id` set to that key's hex. It moves the edge to the
   certificate's generation. A new coordinator calls it once at start. Answers
-  `{"generation": N}`. An older generation is 409 `stale_generation`, and the current one with
-  another key is 409 `generation_conflict`.
+  `{"generation": N}`. An older generation is 409 `stale_generation`, the current one with
+  another key is 409 `generation_conflict`, and one more than 1024 past the current one is 409
+  `generation_jump`.
 - `PUT /coordinator`, the same body, signed by the mailbox's address key (`Fount-Key-Id` is the
   mailbox id). It enrolls the mailbox under the certificate's generation, moving the edge on if
   it's newer. Repeating it is a no-op. Answers `{"mailbox_id": "<hex>", "generation": N}`.
@@ -257,7 +270,8 @@ carry `Fount-Generation: <N>`, and the signed string gains `"\n<N>"`. A missing 
 seen 409 `unknown_generation`. The passkey routes aren't fenced. The header stops a stale
 coordinator, not a key holder: anyone with the address key can name the generation. The
 coordinator routes below are signed by the current generation's key, `Fount-Key-Id` set to its
-hex, and any other key that signs one gets 409 `stale_generation`.
+hex, and any other key that signs one gets 409 `stale_generation`, or `unknown_generation` when
+the edge has no verified generation.
 
 **Sent records** (decision 14). Every `POST /send` is recorded per worker and Message-ID in S3,
 under `edge/sent/`, sealed with a key derived from the routing data key, so S3 sees neither

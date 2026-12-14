@@ -163,9 +163,10 @@ type Store struct {
 	aead   cipher.AEAD
 	backup *backup
 
-	ownerAEAD cipher.AEAD // seals owner addresses (§4 "encrypted owner addresses")
-	proofKey  []byte      // keys owner-proof tokens
-	signerKey []byte      // keys owners' recorded DKIM signers (signers.go)
+	ownerAEAD cipher.AEAD       // seals owner addresses (§4 "encrypted owner addresses")
+	proofKey  []byte            // keys owner-proof tokens
+	signerKey []byte            // keys owners' recorded DKIM signers (signers.go)
+	authority ed25519.PublicKey // COORDINATOR_AUTHORITY_KEY (coordinator.go)
 	lapseHold time.Duration
 	now       func() time.Time
 
@@ -316,6 +317,7 @@ func (s *Store) load(ctx context.Context) error {
 	if data.Mailboxes == nil {
 		data.Mailboxes = map[string]*Mailbox{}
 	}
+	s.verifyCoordinator(data)
 	s.data, s.etag, s.loadedAt = data, etag, s.clock()
 	return nil
 }

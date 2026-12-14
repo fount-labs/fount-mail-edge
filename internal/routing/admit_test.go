@@ -180,7 +180,7 @@ func TestNonAgentsAreNotGated(t *testing.T) {
 func TestCoordinatedHandleIsGated(t *testing.T) {
 	ctx := context.Background()
 	f, _ := agentFixture(t)
-	if err := f.s.EnrollCoordinator(ctx, f.id, 1, []byte(edKey(t).Public().(ed25519.PublicKey))); err != nil {
+	if err := f.s.EnrollCoordinator(ctx, f.id, certFor(t, 1, edKey(t).Public().(ed25519.PublicKey))); err != nil {
 		t.Fatal(err)
 	}
 	f.set(t, f.id, 1, "jane@example.com")

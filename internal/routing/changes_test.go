@@ -25,7 +25,7 @@ func TestChangesFeed(t *testing.T) {
 		ids = append(ids, m.MailboxID)
 	}
 	for _, id := range ids[:3] {
-		if err := s.EnrollCoordinator(ctx, id, 1, coord); err != nil {
+		if err := s.EnrollCoordinator(ctx, id, certFor(t, 1, coord)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -77,7 +77,7 @@ func TestChangesFeed(t *testing.T) {
 	}
 
 	// The cursor survives a reboot.
-	s2, err := routing.New(ctx, blobs, routingKey, macKey)
+	s2, err := routing.New(ctx, blobs, routingKey, macKey, withAuthority())
 	if err != nil {
 		t.Fatal(err)
 	}

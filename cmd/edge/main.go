@@ -503,7 +503,7 @@ func storage(ctx context.Context, cfg *config.Config, k *keys.Keys, ops *operato
 	rt, err := ops.Load(ctx, operator.Backend{Blobs: blobs, RoutingDataKey: cfg.Secrets.RoutingDataKey, MailDomain: cfg.MailDomain},
 		func(ctx context.Context) (*routing.Store, error) {
 			return routing.New(ctx, blobs, cfg.Secrets.RoutingDataKey, cfg.Secrets.AddressMACKey,
-				routing.WithBackup(backupBlobs, k.Sign, bootID))
+				routing.WithBackup(backupBlobs, k.Sign, bootID), routing.WithCoordinatorAuthority(cfg.CoordinatorAuthorityKey))
 		})
 	if err != nil {
 		return nil, nil, nil, err

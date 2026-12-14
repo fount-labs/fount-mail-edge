@@ -34,3 +34,12 @@ func QueueProofMail(s *Store, mailboxID []byte, owner string) error {
 		r.Notices = append(slices.Clone(r.Notices), n)
 	})
 }
+
+// WriteCoordinator records c as is, unchecked, the way an older release or
+// anything else holding the routing data key could.
+func WriteCoordinator(s *Store, c Coordinator) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.Coordinator = &c
+	return s.persist(context.Background())
+}

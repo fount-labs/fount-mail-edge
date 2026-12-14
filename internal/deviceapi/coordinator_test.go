@@ -65,8 +65,8 @@ type coordFixture struct {
 
 func newCoordFixture(t *testing.T) *coordFixture {
 	t.Helper()
-	rt, blobs := newRoutingStore(t)
 	apub, apriv, _ := ed25519.GenerateKey(nil)
+	rt, blobs := newRoutingStore(t, routing.WithCoordinatorAuthority(apub))
 	f := &coordFixture{t: t, rt: rt, blobs: blobs, authority: apriv}
 	f.opts = Options{
 		Store:                newFakeMail(),
@@ -82,7 +82,8 @@ func newCoordFixture(t *testing.T) *coordFixture {
 // reboot is a new edge process on the same S3: routing loads from the object.
 func (f *coordFixture) reboot() {
 	f.t.Helper()
-	rt, err := routing.New(context.Background(), f.blobs, []byte("test-routing-data-key"), []byte("test-mac-key"))
+	rt, err := routing.New(context.Background(), f.blobs, []byte("test-routing-data-key"), []byte("test-mac-key"),
+		routing.WithCoordinatorAuthority(f.opts.CoordinatorAuthority))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -424,4 +425,38 @@ func TestCoordinatorChanges(t *testing.T) {
 	wantCode(t, rec, http.StatusBadRequest, "")
 	rec, _ = f.changes(c2, `{"limit":5000}`)
 	wantCode(t, rec, http.StatusBadRequest, "")
+}
+
+// A recorded coordinator whose certificate doesn't verify at load, here one an
+// edge trusting another authority recorded, holds nothing: the mailbox stays
+// enrolled and its device keys refused, every coordinator call answers
+// unknown_generation, which sends the coordinator to present its certificate
+// again, and then it runs as before (security review 2026-12-14, C1).
+func TestUnverifiedCoordinatorMustPresentAgain(t *testing.T) {
+	f := newCoordFixture(t)
+	mb := createMbox(t, f.rt, "ap@fountbox.com", "lic-1")
+	old := f.coordinator(1 << 40)
+	wantCode(t, f.enroll(mb, old), http.StatusOK, "")
+
+	apub, apriv, _ := ed25519.GenerateKey(nil)
+	f.authority, f.opts.CoordinatorAuthority = apriv, apub
+	f.reboot()
+	if _, _, ok := f.rt.CurrentCoordinator(); ok {
+		t.Fatal("unverified coordinator loaded")
+	}
+	wantCode(t, f.list(mb, "1099511627776"), http.StatusConflict, codeUnknownGeneration)
+	rec, _ := f.changes(old, `{}`)
+	wantCode(t, rec, http.StatusConflict, codeUnknownGeneration)
+
+	c := f.coordinator(3)
+	rec, _ = f.changes(c, `{}`)
+	wantCode(t, rec, http.StatusConflict, codeUnknownGeneration)
+	wantCode(t, f.claim(c), http.StatusOK, "")
+	rec, _ = f.changes(c, `{}`)
+	wantCode(t, rec, http.StatusOK, "")
+	wantCode(t, f.list(mb, "3"), http.StatusOK, "")
+	wantCode(t, f.claim(old), http.StatusForbidden, "")
+
+	wantCode(t, f.claim(f.coordinator(4+routing.MaxGenerationStep)), http.StatusConflict, codeGenerationJump)
+	wantCode(t, f.claim(f.coordinator(3+routing.MaxGenerationStep)), http.StatusOK, "")
 }
