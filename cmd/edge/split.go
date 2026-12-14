@@ -41,7 +41,6 @@ func (f frontReady) Current() (*tls.Certificate, bool) {
 // listeners are the servers a mode runs besides the health listener.
 type listeners struct {
 	serve    func(ctx context.Context, errc chan<- error)
-	drain    func(ctx context.Context) // a restore stops mail
 	shutdown func(ctx context.Context)
 }
 
@@ -82,10 +81,6 @@ func allListeners(cfg *config.Config, k *keys.Keys, api http.Handler, certMgr, r
 			go func() { errc <- ignoreClosed(apiSrv.ListenAndServeTLS("", "")) }()
 			go func() { errc <- ignoreClosed(acmeSrv.Serve(acmeLn)) }()
 		},
-		drain: func(ctx context.Context) {
-			_ = apiSrv.Shutdown(ctx)
-			_ = smtpSrv.Shutdown(ctx)
-		},
 		shutdown: func(ctx context.Context) {
 			_ = apiSrv.Shutdown(ctx)
 			_ = acmeSrv.Shutdown(ctx)
@@ -110,7 +105,6 @@ func coreListeners(cfg *config.Config, ls *link.Server, st smtp.Storer, rc smtp.
 		serve: func(_ context.Context, errc chan<- error) {
 			go func() { errc <- ignoreClosed(srv.Serve(ln)) }()
 		},
-		drain: func(context.Context) { ls.SetMail(nil) },
 		shutdown: func(ctx context.Context) {
 			_ = srv.Shutdown(ctx)
 		},

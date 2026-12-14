@@ -81,6 +81,28 @@ func (b *memBlobs) PutIfMatch(_ context.Context, k string, d []byte, etag string
 	return etagOf(d), nil
 }
 
+// memBootLog is a versioned bucket: every put adds a version, and FirstVersion
+// reads the oldest.
+type memBootLog struct {
+	mu       sync.Mutex
+	versions map[string][][]byte
+}
+
+func (l *memBootLog) put(key string, data []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.versions[key] = append(l.versions[key], data)
+}
+
+func (l *memBootLog) FirstVersion(_ context.Context, key string) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if vs := l.versions[key]; len(vs) > 0 {
+		return vs[0], nil
+	}
+	return nil, store.ErrNotFound
+}
+
 func etagOf(d []byte) string {
 	h := sha256.Sum256(d)
 	return hex.EncodeToString(h[:])
@@ -90,6 +112,7 @@ type fixture struct {
 	t        *testing.T
 	blobs    *memBlobs
 	backups  *memBlobs
+	bootLog  *memBootLog
 	rk, mk   []byte
 	opKey    ed25519.PrivateKey
 	routing  *Routing
@@ -98,7 +121,6 @@ type fixture struct {
 	srv      *httptest.Server
 	loaded   chan *routing.Store
 	loadErr  chan error
-	drained  atomic.Bool
 	bootSign ed25519.PrivateKey
 	bootID   []byte
 }
@@ -114,7 +136,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{
-		t: t, blobs: newMemBlobs(), backups: newMemBlobs(),
+		t: t, blobs: newMemBlobs(), backups: newMemBlobs(), bootLog: &memBootLog{versions: map[string][][]byte{}},
 		rk: bytes.Repeat([]byte{1}, 32), mk: bytes.Repeat([]byte{2}, 32),
 		opKey: priv, routing: NewRouting(),
 		loaded: make(chan *routing.Store, 1), loadErr: make(chan error, 1),
@@ -137,7 +159,7 @@ func (f *fixture) boot(want State) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.t.Cleanup(cancel)
 	go func() {
-		s, err := f.routing.Load(ctx, Backend{Blobs: f.blobs, RoutingDataKey: f.rk, MailDomain: "@fountbox.com"}, f.open)
+		s, err := f.routing.Load(ctx, Backend{Blobs: f.blobs, BootLog: f.bootLog, RoutingDataKey: f.rk, MailDomain: "@fountbox.com"}, f.open)
 		if err != nil {
 			f.loadErr <- err
 			return
@@ -152,7 +174,7 @@ func (f *fixture) boot(want State) {
 }
 
 func (f *fixture) serve(s *routing.Store) {
-	f.routing.Serve(s, nil, func(context.Context) { f.drained.Store(true) })
+	f.routing.Serve(s, nil)
 }
 
 func (f *fixture) waitState(want State) {
@@ -251,10 +273,11 @@ func (f *fixture) backup() []byte {
 	return b
 }
 
+// recordBoot adds a version of this boot's record to the boot log.
 func (f *fixture) recordBoot(pub ed25519.PublicKey) {
 	f.t.Helper()
 	raw, _ := json.Marshal(store.Boot{BootID: hex.EncodeToString(f.bootID), SigningKey: pub})
-	_ = f.blobs.Put(context.Background(), "edge/boots/"+hex.EncodeToString(f.bootID), raw)
+	f.bootLog.put("boots/"+hex.EncodeToString(f.bootID), raw)
 }
 
 func accepting(t *testing.T, s *routing.Store, addr string) bool {
@@ -487,62 +510,60 @@ func TestRestoreIntoAnEmptyDeployment(t *testing.T) {
 func TestRestoreRefusesABackupTheBootDidntSign(t *testing.T) {
 	f := newFixture(t)
 	backup := f.backup()
+	f.boot(StateNoObject)
+	if _, err := f.do(OpRestore, RestorePayload{Backup: backup}); err != nil {
+		t.Fatalf("the boot log's record: %v", err)
+	}
+	// Only the first version counts: one put over it later is ignored.
 	other, _, _ := ed25519.GenerateKey(rand.Reader)
 	f.recordBoot(other)
-	f.boot(StateNoObject)
-	if _, err := f.do(OpRestore, RestorePayload{Backup: backup, Write: true}); err == nil || !strings.Contains(err.Error(), "400") {
-		t.Fatalf("a backup the recorded boot didn't sign: %v", err)
+	if _, err := f.do(OpRestore, RestorePayload{Backup: backup}); err != nil {
+		t.Fatalf("with a later version over the record: %v", err)
 	}
-	// A record for another boot is refused, even with the right key.
-	wrong, _ := json.Marshal(store.Boot{BootID: strings.Repeat("ab", 16), SigningKey: f.bootSign.Public().(ed25519.PublicKey)})
-	if _, err := f.do(OpRestore, RestorePayload{Backup: backup, BootRecord: wrong}); err == nil || !strings.Contains(err.Error(), "400") {
-		t.Fatalf("another boot's record: %v", err)
+
+	// A boot whose first record holds another key is refused, whatever the mail
+	// bucket's copy or an older edgectl's boot_record says.
+	f.bootLog.versions = map[string][][]byte{}
+	f.recordBoot(other)
+	mine, _ := json.Marshal(store.Boot{BootID: hex.EncodeToString(f.bootID), SigningKey: f.bootSign.Public().(ed25519.PublicKey)})
+	_ = f.blobs.Put(context.Background(), "edge/boots/"+hex.EncodeToString(f.bootID), mine)
+	raw, _ := json.Marshal(map[string]any{"backup": backup, "boot_record": mine})
+	if _, err := f.do(OpRestore, json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("a backup the logged boot didn't sign: %v", err)
 	}
-	// The operator's copy of the boot record is used when it's sent.
-	raw, _ := json.Marshal(store.Boot{BootID: hex.EncodeToString(f.bootID), SigningKey: f.bootSign.Public().(ed25519.PublicKey)})
-	if _, err := f.do(OpRestore, RestorePayload{Backup: backup, BootRecord: raw}); err != nil {
-		t.Fatalf("with the right boot record: %v", err)
+
+	// No record in the boot log at all is refused too.
+	f.bootLog.versions = map[string][][]byte{}
+	if _, err := f.do(OpRestore, RestorePayload{Backup: backup, Write: true}); err == nil {
+		t.Fatal("restored a backup with no boot log record")
 	}
 }
 
-func TestRestoreOverAServingEdgeDrainsAndRestarts(t *testing.T) {
+// A serving edge verifies a backup but never installs one: restoring under it
+// would let the operator key alone roll back live state.
+func TestRestoreNeverReplacesAServingObject(t *testing.T) {
 	f := newFixture(t)
 	backup := f.backup()
 	if err := routing.Initialize(context.Background(), f.blobs, f.rk); err != nil {
 		t.Fatal(err)
 	}
 	f.boot(StateServing)
+	before, _ := f.blobs.Get(context.Background(), routing.ObjectKey)
 
-	if _, err := f.do(OpRestore, RestorePayload{Backup: backup, Write: true}); err == nil || !strings.Contains(err.Error(), "409") {
-		t.Fatalf("a restore without replace: %v", err)
+	out, err := f.do(OpRestore, RestorePayload{Backup: backup})
+	if err != nil || out["written"] != false || out["mailboxes"] != float64(1) {
+		t.Fatalf("verify on a serving edge = %v, %v", out, err)
 	}
-	if f.drained.Load() {
-		t.Fatal("a refused restore stopped mail")
+	for _, replace := range []bool{false, true} {
+		if _, err := f.do(OpRestore, RestorePayload{Backup: backup, Write: true, Replace: replace}); err == nil || !strings.Contains(err.Error(), "409") {
+			t.Fatalf("restore over a serving edge, replace %v: %v", replace, err)
+		}
 	}
-	select {
-	case <-f.routing.Restart():
-		t.Fatal("a refused restore restarted the edge")
-	default:
+	if after, _ := f.blobs.Get(context.Background(), routing.ObjectKey); !bytes.Equal(before, after) {
+		t.Fatal("a refused restore changed the object")
 	}
-
-	out, err := f.do(OpRestore, RestorePayload{Backup: backup, Write: true, Replace: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out["written"] != true || out["restarting"] != true || !f.drained.Load() {
-		t.Fatalf("restore = %v, drained %v", out, f.drained.Load())
-	}
-	select {
-	case <-f.routing.Restart():
-	case <-time.After(time.Second):
-		t.Fatal("the edge didn't restart after a restore")
-	}
-	if _, err := f.do(OpProvision, ProvisionPayload{Role: "abuse", Keys: roleKeys(t)}); err == nil || !strings.Contains(err.Error(), "409") {
-		t.Fatalf("provision while restarting: %v", err)
-	}
-	fresh, err := f.open(context.Background())
-	if err != nil || !accepting(t, fresh, "postmaster@fountbox.com") {
-		t.Fatalf("the next boot doesn't see the restored object: %v", err)
+	if f.routing.State() != StateServing {
+		t.Fatalf("state = %s", f.routing.State())
 	}
 }
 
@@ -563,9 +584,6 @@ func TestAnUnreadableObjectWaitsForAReplace(t *testing.T) {
 	}
 	if s := f.waitLoaded(); !accepting(t, s, "postmaster@fountbox.com") {
 		t.Fatal("the restored mailbox isn't there")
-	}
-	if f.drained.Load() {
-		t.Fatal("drained an edge that wasn't serving")
 	}
 }
 

@@ -323,16 +323,9 @@ func run(m mode) error {
 		return err
 	}
 
-	// A restore that replaces the object this edge serves from stops mail first,
-	// then the edge restarts against the restored object.
-	var draining atomic.Bool
 	if rt != nil {
 		keylog, _ := st.(store.KeyLog)
-		ops.Serve(rt, keylog, func(ctx context.Context) {
-			draining.Store(true)
-			late.set(nil)
-			l.drain(ctx)
-		})
+		ops.Serve(rt, keylog)
 	}
 
 	l.serve(ctx, errc)
@@ -373,13 +366,7 @@ wait:
 		case <-ctx.Done():
 			log.Printf("edge: shutdown signal")
 			break wait
-		case <-ops.Restart():
-			log.Printf("edge: restarting to load the restored routing object")
-			break wait
 		case err := <-errc:
-			if draining.Load() {
-				continue // the restore stopped these, and will restart the edge
-			}
 			if err != nil {
 				return err
 			}
@@ -499,7 +486,7 @@ func storage(ctx context.Context, cfg *config.Config, k *keys.Keys, ops *operato
 	if _, err := rand.Read(bootID); err != nil {
 		return nil, nil, nil, err
 	}
-	rt, err := ops.Load(ctx, operator.Backend{Blobs: blobs, RoutingDataKey: cfg.Secrets.RoutingDataKey, MailDomain: cfg.MailDomain},
+	rt, err := ops.Load(ctx, operator.Backend{Blobs: blobs, BootLog: logBlobs, RoutingDataKey: cfg.Secrets.RoutingDataKey, MailDomain: cfg.MailDomain},
 		func(ctx context.Context) (*routing.Store, error) {
 			return routing.New(ctx, blobs, cfg.Secrets.RoutingDataKey, cfg.Secrets.AddressMACKey,
 				routing.WithBackup(backupBlobs, k.Sign, bootID), routing.WithCoordinatorAuthority(cfg.CoordinatorAuthorityKey))
@@ -718,7 +705,7 @@ func health(c certSource, op http.Handler, api http.Handler) http.Handler {
 }
 
 // lateHandler serves the Device API on the shim's listener, which starts before
-// storage loads and outlives a restore's drain. With no API set it answers 503.
+// storage loads. With no API set it answers 503.
 type lateHandler struct{ h atomic.Pointer[http.Handler] }
 
 func (l *lateHandler) set(h http.Handler) {

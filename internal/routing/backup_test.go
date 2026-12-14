@@ -231,3 +231,48 @@ func TestRestoreRefusesTheWrongKey(t *testing.T) {
 		t.Fatal("a refused restore wrote something")
 	}
 }
+
+// A restore keeps whichever coordinator generation is later, the replaced
+// object's or the backup's, so it can't hand mail back to a retired coordinator.
+func TestRestoreKeepsTheLaterCoordinator(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		backup, current, want uint64
+	}{{3, 7, 7}, {7, 3, 7}, {3, 0, 3}, {0, 4, 4}} {
+		b := newBackedUp(t)
+		write := func(gen uint64) {
+			if gen == 0 {
+				return
+			}
+			if err := routing.WriteCoordinator(b.Store, routing.Coordinator{Generation: gen, Key: []byte{byte(gen)}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(tc.backup)
+		// WriteCoordinator persists without a backup; any change after writes one.
+		if err := b.Upsert(ctx, newKeyset(t).record(b.MailboxID(backedUpAddr))); err != nil {
+			t.Fatal(err)
+		}
+		object, err := routing.OpenBackup(b.backups.objs["routing/current"], b.pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := routing.Restore{Object: object, RoutingDataKey: b.routingKey, Replace: true}
+		if sum, _ := r.Inspect(); sum.CoordinatorGeneration != tc.backup {
+			t.Fatalf("backup holds generation %d, want %d", sum.CoordinatorGeneration, tc.backup)
+		}
+		if tc.current == 0 {
+			if err := routing.WriteCoordinator(b.Store, routing.Coordinator{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(tc.current)
+		sum, err := r.Apply(ctx, b.primary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.CoordinatorGeneration != tc.want {
+			t.Errorf("backup %d over current %d: restored %d, want %d", tc.backup, tc.current, sum.CoordinatorGeneration, tc.want)
+		}
+	}
+}
