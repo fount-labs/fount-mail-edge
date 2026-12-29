@@ -260,7 +260,7 @@ func TestMailboxKeyAddsWorkersUnderAnEnrolledHandle(t *testing.T) {
 	wantCode(t, f.enroll(mb, c1), http.StatusOK, "")
 	before, _ := f.rt.Snapshot(mb.id)
 
-	child, _ := json.Marshal(childBody(t, "ap.worker@fountbox.com", mb.mailbox))
+	child, _ := json.Marshal(childBody(t, "ap-worker@fountbox.com", mb.mailbox))
 	rec := f.serve(genRequest(t, mb.mailbox, mb.idHex, "POST", "/address", child, ""))
 	wantCode(t, rec, http.StatusCreated, "")
 	var out struct {

@@ -230,7 +230,7 @@ func TestWorkerCopiesOwnersWithoutANewOwner(t *testing.T) {
 	f.prove(t, "jane@example.com")
 	child := newKeyset(t)
 	wid, err := f.s.AddAddress(ctx, routing.NewAddress{
-		ParentMailboxID: f.id, Handle: "smith@fountbox.com", Address: "ap.smith@fountbox.com",
+		ParentMailboxID: f.id, Address: "ap.smith@fountbox.com",
 		DecryptionKey: child.dec.PublicKey().Bytes(), SigningKey: child.sign.Public().(ed25519.PublicKey),
 		OwnerChangeKey: child.ownerChange.Public().(ed25519.PublicKey), PasskeyKey: child.passkey.Public().(ed25519.PublicKey),
 	})

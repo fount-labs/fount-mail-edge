@@ -37,7 +37,7 @@ func removeBody(idHex string) []byte {
 
 func TestMailboxKeyRemovesAWorker(t *testing.T) {
 	f, mb, _ := custodyFixture(t)
-	child := addChild(t, f, mb, "ap.worker@fountbox.com")
+	child := addChild(t, f, mb, "ap-worker@fountbox.com")
 	remove := func(priv ed25519.PrivateKey, keyID, target string) *http.Request {
 		return genRequest(t, priv, keyID, "POST", "/address/remove", removeBody(target), "")
 	}
@@ -55,12 +55,12 @@ func TestMailboxKeyRemovesAWorker(t *testing.T) {
 	wantCode(t, f.serve(remove(mb.mailbox, child.idHex, child.idHex)), http.StatusOK, "")
 	wantCode(t, f.serve(remove(mb.mailbox, mb.idHex, child.idHex)), http.StatusOK, "")
 	// The removed id's key id gives the mailbox key nothing else.
-	again, _ := json.Marshal(childBody(t, "ar.worker@fountbox.com", mb.mailbox))
+	again, _ := json.Marshal(childBody(t, "ar-worker@fountbox.com", mb.mailbox))
 	wantCode(t, f.serve(genRequest(t, mb.mailbox, child.idHex, "POST", "/address", again, "")), http.StatusNotFound, "")
 	// The worker's address key is gone with it.
 	wantCode(t, f.serve(genRequest(t, child.sign, child.idHex, "GET", "/mail", nil, "")), http.StatusUnauthorized, "")
 	// Named again inside the quarantine: refused.
-	reuse, _ := json.Marshal(childBody(t, "ap.worker@fountbox.com", mb.mailbox))
+	reuse, _ := json.Marshal(childBody(t, "ap-worker@fountbox.com", mb.mailbox))
 	wantCode(t, f.serve(genRequest(t, mb.mailbox, mb.idHex, "POST", "/address", reuse, "")), http.StatusConflict, "")
 
 	// The handle's own address isn't removed.
@@ -69,8 +69,8 @@ func TestMailboxKeyRemovesAWorker(t *testing.T) {
 
 func TestOnlyTheCoordinatorRemovesAnEnrolledWorker(t *testing.T) {
 	f, mb, c1 := custodyFixture(t)
-	child := addChild(t, f, mb, "ap.worker@fountbox.com")
-	device := addChild(t, f, mb, "dv.worker@fountbox.com")
+	child := addChild(t, f, mb, "ap-worker@fountbox.com")
+	device := addChild(t, f, mb, "dv-worker@fountbox.com")
 	wantCode(t, f.enroll(child, c1), http.StatusOK, "")
 
 	wantCode(t, f.serve(genRequest(t, mb.mailbox, mb.idHex, "POST", "/address/remove", removeBody(child.idHex), "")), http.StatusConflict, codeCoordinatorOnly)

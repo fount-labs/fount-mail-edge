@@ -130,6 +130,10 @@ type Mailbox struct {
 	OwnersSeen bool     `json:"owners_seen,omitempty"` // the license has had owners, so the next one isn't its first
 	OwnerState []Owner  `json:"owner_state,omitempty"`
 	Notices    []Notice `json:"notices,omitempty"` // owner mail waiting for the send path
+
+	// Claims are the unix times the license took a brand-new worker address in
+	// the last ClaimWindow, kept on the handle's record only (AddAddress).
+	Claims []int64 `json:"claims,omitempty"`
 }
 
 // root is the id shared by a handle and its workers.
@@ -663,8 +667,9 @@ func (s *Store) put(ctx context.Context, m *Mailbox, untomb bool) error {
 // re-asserting the current version, never an older one). ErrLicenseMismatch
 // means a renewal's entitlement is for a different license than the one bound at
 // creation (409), so a renewal can't move a mailbox between licenses.
-// ErrNotHandle means a worker address names a handle other than the caller's, and
-// ErrWorkerLimit means the handle has reached MaxWorkers (both 403). ErrKeyNotLogged
+// ErrNotHandle means a removal names another license's address (403).
+// ErrWorkerLimit means the handle has reached MaxWorkers (403), and ErrClaimLimit
+// that it has taken MaxClaims new addresses in ClaimWindow (429). ErrKeyNotLogged
 // means the write-once log refused a key, so nothing changed (500).
 var (
 	ErrHandleTaken     = errors.New("routing: handle already registered")
@@ -675,12 +680,22 @@ var (
 	ErrNotHandle       = errors.New("routing: address is not under this handle")
 	ErrWorkerLimit     = errors.New("routing: worker limit reached")
 	ErrKeyNotLogged    = errors.New("routing: could not record key")
+	ErrClaimLimit      = errors.New("routing: too many new addresses this month")
 )
 
-// MaxWorkers is the soft limit on workers under one handle (§4). A firm may run
-// one worker per client, so it's far above any real firm's needs and exists only
-// to stop abuse. Each worker adds a record to the single routing object.
-const MaxWorkers = 500
+// MaxWorkers is the soft limit on live workers under one handle (§4). Worker
+// names share one namespace across every license, so the cap bounds how much of
+// it one license can hold. Each worker adds a record to the single routing object.
+const MaxWorkers = 50
+
+// MaxClaims is how many brand-new worker addresses one license may take per
+// ClaimWindow, counting ones it later removes. A removed name is never reissued
+// to another license, so without it create-and-delete churn could burn the shared
+// namespace. Taking back the license's own removed name doesn't count.
+const (
+	MaxClaims   = 20
+	ClaimWindow = 30 * 24 * time.Hour
+)
 
 // logConcurrency bounds the key log writes for one rotation, which happen while
 // the store's lock is held.
@@ -822,7 +837,6 @@ func (s *Store) Create(ctx context.Context, p NewMailbox) ([]byte, error) {
 // the key chain, checked by the handler before calling this.
 type NewAddress struct {
 	ParentMailboxID []byte
-	Handle          string // the handle's full address, which Address sits under
 	Address         string
 	DecryptionKey   []byte
 	SigningKey      []byte
@@ -833,9 +847,11 @@ type NewAddress struct {
 
 // AddAddress registers a worker address under an existing mailbox, inheriting
 // its license (so it does not count as a second mailbox for that license) and
-// returning the new address's mailbox id. It refuses an address under any handle
-// but the caller's, before looking at whether that address is taken, and an address
-// that is already registered (§4: a released handle is never reissued).
+// returning the new address's mailbox id. A worker address is a flat name in the
+// shared namespace; which license it belongs to comes from the parent, not the
+// address. It refuses an address that is already registered or another license's
+// removed one (a released name is never reissued), past MaxWorkers, and a
+// brand-new name past MaxClaims.
 func (s *Store) AddAddress(ctx context.Context, p NewAddress) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -847,9 +863,6 @@ func (s *Store) AddAddress(ctx context.Context, p NewAddress) ([]byte, error) {
 		return nil, ErrNoMailbox
 	}
 	root := parent.root()
-	if !hmac.Equal(s.keyedHash(p.Handle), root) {
-		return nil, ErrNotHandle
-	}
 	id := s.keyedHash(p.Address)
 	seq, tomb, err := s.reuse(id, root)
 	if err != nil {
@@ -858,7 +871,21 @@ func (s *Store) AddAddress(ctx context.Context, p NewAddress) ([]byte, error) {
 	if len(s.family(parent)) > MaxWorkers { // the handle's own record is in there too
 		return nil, ErrWorkerLimit
 	}
+	head, ok := s.data.Mailboxes[hex.EncodeToString(root)]
+	if !ok {
+		return nil, ErrNoMailbox
+	}
+	prevClaims := head.Claims
+	if !tomb {
+		now := s.now()
+		claims := recentClaims(head.Claims, now)
+		if len(claims) >= MaxClaims {
+			return nil, ErrClaimLimit
+		}
+		head.Claims = append(claims, now.Unix())
+	}
 	if err := logKey(ctx, p.Log, parent.MailboxKey, id); err != nil {
+		head.Claims = prevClaims
 		return nil, err
 	}
 	if err := s.put(ctx, &Mailbox{
@@ -873,9 +900,22 @@ func (s *Store) AddAddress(ctx context.Context, p NewAddress) ([]byte, error) {
 		EntitlementExp: parent.EntitlementExp,
 		Sequence:       seq,
 	}, tomb); err != nil {
+		head.Claims = prevClaims
 		return nil, err
 	}
 	return id, nil
+}
+
+// recentClaims returns the claims still inside ClaimWindow at now, in a new slice.
+func recentClaims(claims []int64, now time.Time) []int64 {
+	cutoff := now.Add(-ClaimWindow).Unix()
+	var out []int64
+	for _, c := range claims {
+		if c > cutoff {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // RotatedKeys is the new key set a recovery (or move) installs on an existing

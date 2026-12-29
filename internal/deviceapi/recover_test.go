@@ -418,7 +418,7 @@ func TestRecoverRotatesTheMailboxKeyOnEveryAddress(t *testing.T) {
 	api, klog := recoverAPI(t, rt)
 	mb := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 
-	raw, _ := json.Marshal(childBody(t, "sub.worker@fountbox.com", mb.mailbox))
+	raw, _ := json.Marshal(childBody(t, "sub-worker@fountbox.com", mb.mailbox))
 	add := httptest.NewRecorder()
 	api.ServeHTTP(add, signedRequest(t, mb.mailbox, mb.idHex, "POST", "/address", raw, time.Now(), "add-1"))
 	if add.Code != http.StatusCreated {
@@ -452,7 +452,7 @@ func TestRecoverRotatesTheMailboxKeyOnEveryAddress(t *testing.T) {
 			t.Fatalf("no log entry for the new key on %s", id)
 		}
 	}
-	raw, _ = json.Marshal(childBody(t, "other.worker@fountbox.com", mb.mailbox))
+	raw, _ = json.Marshal(childBody(t, "other-worker@fountbox.com", mb.mailbox))
 	old := httptest.NewRecorder()
 	api.ServeHTTP(old, signedRequest(t, mb.mailbox, created.MailboxID, "POST", "/address", raw, time.Now(), "add-2"))
 	if old.Code != http.StatusUnauthorized {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,7 +86,7 @@ func newDeviceKeys(t *testing.T) deviceKeys {
 func (d deviceKeys) request(t *testing.T) mailboxRequest {
 	t.Helper()
 	req := mailboxRequest{
-		Handle:         "worker",
+		Handle:         "mbx-worker0",
 		DecryptionKey:  d.decPub,
 		SigningKey:     d.signPub,
 		MailboxKey:     d.mboxPub,
@@ -158,7 +159,7 @@ func TestCreateMailbox(t *testing.T) {
 		t.Fatalf("provisioner saw %d creates", len(prov.created))
 	}
 	got := prov.created[0]
-	if got.Address != "worker@fountbox.com" {
+	if got.Address != "mbx-worker0@fountbox.com" {
 		t.Fatalf("address = %q", got.Address)
 	}
 	if string(got.LicenseHash) != "license-hash" {
@@ -185,7 +186,7 @@ func TestCreateMailboxLogsInitialKey(t *testing.T) {
 		t.Fatalf("want 201, got %d: %s", rec.Code, rec.Body.String())
 	}
 	want := sha256.Sum256(dk.mboxPub)
-	got := ks.appends[hex.EncodeToString(rt.MailboxID("worker@fountbox.com"))]
+	got := ks.appends[hex.EncodeToString(rt.MailboxID("mbx-worker0@fountbox.com"))]
 	if len(got) != 1 || !bytes.Equal(got[0], want[:]) {
 		t.Fatalf("creation did not log the initial mailbox key (entries=%d)", len(got))
 	}
@@ -196,7 +197,7 @@ func TestCreateMailboxLogsInitialKey(t *testing.T) {
 func TestCreateMailboxLeavesATakenHandlesLogAlone(t *testing.T) {
 	ks := newRecoverStore()
 	rt, _ := newRoutingStore(t)
-	createMbox(t, rt, "worker@fountbox.com", "first-license")
+	createMbox(t, rt, "mbx-worker0@fountbox.com", "first-license")
 	verifyPub, backend, _ := ed25519.GenerateKey(rand.Reader)
 	api := New(Options{Store: ks, Entitlement: verifyPub, Provisioner: rt, MailDomain: "@fountbox.com"})
 	dk := newDeviceKeys(t)
@@ -400,5 +401,64 @@ func TestEntitlementRouteNotConfigured(t *testing.T) {
 	api.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("want 401 when entitlement not configured, got %d", rec.Code)
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for _, name := range []string{"accountant", "tax-helper", "a", "ap2", "fountain", "smith-cpa-ap"} {
+		if !validName(name) {
+			t.Errorf("%q should be valid", name)
+		}
+	}
+	for _, name := range []string{
+		"", "Accountant", "a.b", "a+b", "-a", "a-", "a--b", strings.Repeat("a", 65),
+		"admin", "support", "noreply", "no-reply", "mailer-daemon", "root", "fountbox",
+		"post-master", "web-master", "no-re-ply", "fount-support", "team-fount", "fountbox-ai",
+		"mbx-0123456789", "mbx-a",
+	} {
+		if validName(name) {
+			t.Errorf("%q should be invalid", name)
+		}
+	}
+}
+
+func TestValidBase(t *testing.T) {
+	for _, name := range []string{"mbx-0123456789abcdef", "mbx-a"} {
+		if !validBase(name) {
+			t.Errorf("%q should be valid", name)
+		}
+	}
+	for _, name := range []string{"mbx-", "worker", "mbx-ab-c", "mbx-AB", "mbx-a.b", "mbx-" + strings.Repeat("a", 61)} {
+		if validBase(name) {
+			t.Errorf("%q should be invalid", name)
+		}
+	}
+}
+
+// A base takes only an mbx- name, so a base can't sit on a name a worker could use.
+func TestCreateMailboxRequiresABaseName(t *testing.T) {
+	prov := &fakeProv{}
+	api, backend := entTestAPI(t, prov)
+	dk := newDeviceKeys(t)
+	tok := entToken(t, backend, dk.signPub, time.Now().Add(time.Hour))
+	body := dk.request(t)
+	body.Handle = "accountant"
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, mailboxPost(t, dk.signPriv, tok, body, "mk-base"))
+	if rec.Code != http.StatusBadRequest || len(prov.created) != 0 {
+		t.Fatalf("want 400 and no create, got %d (%d creates)", rec.Code, len(prov.created))
+	}
+}
+
+func TestCheckHandleRefusesBaseNames(t *testing.T) {
+	api, backend := entTestAPI(t, &fakeProv{})
+	_, devPriv, _ := ed25519.GenerateKey(rand.Reader)
+	tok := entToken(t, backend, devPriv.Public().(ed25519.PublicKey), time.Now().Add(time.Hour))
+	req := signedRequest(t, devPriv, "", "GET", "/handle/mbx-0123456789abcdef", nil, time.Now(), "hb")
+	req.Header.Set("Fount-Entitlement", tok)
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"valid":false`) {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
 	}
 }

@@ -18,7 +18,7 @@ import (
 // tombstone: the handle it was under, its last mail sequence, and when it went.
 //
 // The tombstone is what keeps the address safe. Only the same handle can name it
-// again (POST /address checks the handle), and only after RemovedQuarantine, the
+// again (AddAddress checks the tombstone's root), and only after RemovedQuarantine, the
 // mail retention: by then any mail still held for the old worker has expired, so
 // a new worker on the address never sees it. Its sequence carries on from the old
 // one, so its message, expiry and gap records never collide with the old
