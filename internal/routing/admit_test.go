@@ -20,7 +20,7 @@ func agentFixture(t *testing.T) (*ownerFixture, []byte) {
 	f := newOwnerFixture(t)
 	child := newKeyset(t)
 	wid, err := f.s.AddAddress(context.Background(), routing.NewAddress{
-		ParentMailboxID: f.id, Handle: "smith@fountbox.com", Address: agent,
+		ParentMailboxID: f.id, Address: agent,
 		DecryptionKey: child.dec.PublicKey().Bytes(), SigningKey: child.sign.Public().(ed25519.PublicKey),
 		OwnerChangeKey: child.ownerChange.Public().(ed25519.PublicKey), PasskeyKey: child.passkey.Public().(ed25519.PublicKey),
 	})

@@ -105,7 +105,7 @@ func TestRemovedAddressQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	add := func() ([]byte, error) {
-		return s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Handle: "worker@fountbox.com", Address: "one.worker@fountbox.com"})
+		return s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "one.worker@fountbox.com"})
 	}
 	if _, err := add(); !errors.Is(err, routing.ErrRecentlyRemoved) {
 		t.Fatalf("re-added inside the quarantine: %v", err)
@@ -125,7 +125,8 @@ func TestRemovedAddressQuarantine(t *testing.T) {
 
 func TestRemovingAWorkerFreesItsSlot(t *testing.T) {
 	routingKey, macKey := keys(t)
-	s := newStore(t, newMemBlobs(), routingKey, macKey)
+	clk := &clock{t: time.Unix(1_800_000_000, 0)}
+	s := newStore(t, newMemBlobs(), routingKey, macKey, routing.WithClock(clk.now))
 	ctx := context.Background()
 	root, err := s.Create(ctx, routing.NewMailbox{Address: "cap@fountbox.com", LicenseHash: []byte("lic"), MailboxKey: newKeyset(t).mailbox.Public().(ed25519.PublicKey)})
 	if err != nil {
@@ -133,11 +134,14 @@ func TestRemovingAWorkerFreesItsSlot(t *testing.T) {
 	}
 	var last []byte
 	for i := range routing.MaxWorkers {
-		if last, err = s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Handle: "cap@fountbox.com", Address: workerName(i) + ".cap@fountbox.com"}); err != nil {
+		if i%routing.MaxClaims == 0 {
+			clk.t = clk.t.Add(routing.ClaimWindow)
+		}
+		if last, err = s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: workerName(i) + ".cap@fountbox.com"}); err != nil {
 			t.Fatal(i, err)
 		}
 	}
-	extra := routing.NewAddress{ParentMailboxID: root, Handle: "cap@fountbox.com", Address: "extra.cap@fountbox.com"}
+	extra := routing.NewAddress{ParentMailboxID: root, Address: "extra.cap@fountbox.com"}
 	if _, err := s.AddAddress(ctx, extra); !errors.Is(err, routing.ErrWorkerLimit) {
 		t.Fatalf("over the cap: %v", err)
 	}
@@ -155,3 +159,35 @@ func workerName(i int) string {
 }
 
 func hexID(id []byte) string { return hex.EncodeToString(id) }
+
+// Taking back the license's own removed name isn't a new claim, so it works even
+// when the license has used up MaxClaims.
+func TestReusingAnOwnRemovedNameIsNotAClaim(t *testing.T) {
+	routingKey, macKey := keys(t)
+	clk := &clock{t: time.Unix(1_800_000_000, 0)}
+	s := newStore(t, newMemBlobs(), routingKey, macKey, routing.WithClock(clk.now))
+	ctx := context.Background()
+	root, err := s.Create(ctx, routing.NewMailbox{Address: "cap@fountbox.com", LicenseHash: []byte("lic")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "first@fountbox.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveAddress(ctx, root, first); err != nil {
+		t.Fatal(err)
+	}
+	clk.t = clk.t.Add(routing.RemovedQuarantine)
+	for i := range routing.MaxClaims {
+		if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: workerName(i) + "@fountbox.com"}); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "brand-new@fountbox.com"}); !errors.Is(err, routing.ErrClaimLimit) {
+		t.Fatalf("past the claim limit: %v", err)
+	}
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "first@fountbox.com"}); err != nil {
+		t.Fatalf("reusing an own removed name: %v", err)
+	}
+}

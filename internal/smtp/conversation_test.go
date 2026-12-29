@@ -344,12 +344,13 @@ func TestMailBeforeSTARTTLSRejected(t *testing.T) {
 	c.expect("530")
 }
 
-// RCPT applies the no-catch-all and entitlement rules (§4, §6): unknown and
-// expired both bounce 550, only an accepting address gets 250.
+// RCPT applies the no-catch-all and entitlement rules (§4, §6): unknown, expired
+// and base mailboxes all bounce 550, only an accepting worker address gets 250.
 func TestRecipientStatusEnforced(t *testing.T) {
 	addr := newTestServer(t, &captureStore{}, mapRecipients{
-		"live@fountbox.com": RecipientAccepting,
-		"dead@fountbox.com": RecipientExpired,
+		"live@fountbox.com":         RecipientAccepting,
+		"dead@fountbox.com":         RecipientExpired,
+		"mbx-0123abcd@fountbox.com": RecipientAccepting,
 	}, 4096)
 	c := dial(t, addr)
 	c.startTLS()
@@ -364,6 +365,8 @@ func TestRecipientStatusEnforced(t *testing.T) {
 	c.expect("550")
 	c.send("RCPT TO:<elsewhere@notours.com>") // wrong domain
 	c.expect("550")
+	c.send("RCPT TO:<MBX-0123abcd@fountbox.com>") // a base mailbox: it holds keys, nothing reads its mail
+	c.expect("550 5.1.1")
 	c.send("RCPT TO:<live@fountbox.com>") // accepting
 	c.expect("250")
 }

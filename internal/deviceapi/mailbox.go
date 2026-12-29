@@ -8,35 +8,75 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/fount-labs/fount-mail-edge/internal/routing"
 	"github.com/fount-labs/fount-mail-edge/internal/webauthn"
 )
 
-// reservedHandles can't be registered (§4). abuse and postmaster deliver to a
+// reservedNames can't be registered (§4). abuse and postmaster deliver to a
 // Fount-owned mailbox, so they're reserved here too.
-var reservedHandles = map[string]bool{
+var reservedNames = map[string]bool{
 	"support": true, "admin": true, "billing": true, "fount": true,
 	"administrator": true, "hostmaster": true, "postmaster": true,
 	"webmaster": true, "abuse": true, "security": true, "mta-sts": true,
+	"noreply": true, "no-reply": true, "mailer-daemon": true, "root": true,
+	"fountbox": true,
 }
 
-// validHandle enforces §4's handle rules: lowercase ASCII letters, digits, and
-// hyphen only (no dots, '+', or quoting), not reserved, bounded length.
-func validHandle(name string) bool {
-	if len(name) == 0 || len(name) > 64 || reservedHandles[name] {
+// basePrefix marks an account's hidden base mailbox. Only POST /mailbox takes
+// it, and mail to it bounces (smtp), since nothing reads a base's mail.
+const basePrefix = "mbx-"
+
+// maxName bounds a name's length, the local part's limit.
+const maxName = 64
+
+// validBase reports whether name is a base mailbox's name: basePrefix and then
+// lowercase ASCII letters and digits.
+func validBase(name string) bool {
+	rest, ok := strings.CutPrefix(name, basePrefix)
+	if !ok || len(rest) == 0 || len(name) > maxName {
 		return false
 	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+	for i := 0; i < len(rest); i++ {
+		if c := rest[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
 			return false
 		}
 	}
 	return true
 }
 
-// checkHandle answers GET /handle/{name} with whether the handle is free. The
+// validName enforces the rules for a worker's name, the whole local part of its
+// address in the shared namespace (flat-agent-addresses.md §3): lowercase ASCII
+// letters, digits and single hyphens, starting and ending with a letter or digit;
+// not reserved, not a reserved name with hyphens added, no word that is "fount"
+// or "fountbox", and not a base's name.
+func validName(name string) bool {
+	if len(name) == 0 || len(name) > maxName || strings.HasPrefix(name, basePrefix) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		alnum := c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+		if !alnum && c != '-' {
+			return false
+		}
+		if c == '-' && (i == 0 || i == len(name)-1 || name[i-1] == '-') {
+			return false
+		}
+	}
+	if reservedNames[name] || reservedNames[strings.ReplaceAll(name, "-", "")] {
+		return false
+	}
+	for _, word := range strings.Split(name, "-") {
+		if word == "fount" || word == "fountbox" {
+			return false
+		}
+	}
+	return true
+}
+
+// checkHandle answers GET /handle/{name} with whether a worker name is free. The
 // caller is authorized by a valid entitlement (an active subscription); the
 // availability of a specific name leaks nothing about who owns a taken one.
 func (a *API) checkHandle() http.Handler {
@@ -48,7 +88,7 @@ func (a *API) checkHandle() http.Handler {
 			return
 		}
 		name := r.PathValue("name")
-		if !validHandle(name) {
+		if !validName(name) {
 			writeJSON(w, http.StatusOK, map[string]any{"available": false, "valid": false})
 			return
 		}
@@ -62,7 +102,7 @@ func (a *API) checkHandle() http.Handler {
 }
 
 type mailboxRequest struct {
-	Handle         string `json:"handle"`           // local part, e.g. "worker"
+	Handle         string `json:"handle"`           // the base's local part, e.g. "mbx-0123456789abcdef"
 	DecryptionKey  []byte `json:"decryption_key"`   // X25519 public key mail is sealed to
 	SigningKey     []byte `json:"signing_key"`      // Ed25519; must equal the entitlement's device key
 	MailboxKey     []byte `json:"mailbox_key"`      // Ed25519; signs the key chain
@@ -91,7 +131,7 @@ func (a *API) createMailbox() http.Handler {
 			writeErr(w, http.StatusBadRequest, "bad request body")
 			return
 		}
-		if !validHandle(req.Handle) {
+		if !validBase(req.Handle) {
 			writeErr(w, http.StatusBadRequest, "invalid handle")
 			return
 		}

@@ -180,7 +180,7 @@ func TestPostAddress(t *testing.T) {
 	api, _ := mutatorAPI(t, rt)
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 
-	body := childBody(t, "sub.worker@fountbox.com", parent.mailbox)
+	body := childBody(t, "sub-worker@fountbox.com", parent.mailbox)
 	raw, _ := json.Marshal(body)
 	// POST /address is signed by the mailbox key, Fount-Key-Id = parent mailbox id.
 	req := signedRequest(t, parent.mailbox, parent.idHex, "POST", "/address", raw, time.Now(), "a1")
@@ -189,7 +189,7 @@ func TestPostAddress(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("want 201, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if st, _ := rt.Status(context.Background(), "sub.worker@fountbox.com"); st != smtp.RecipientAccepting {
+	if st, _ := rt.Status(context.Background(), "sub-worker@fountbox.com"); st != smtp.RecipientAccepting {
 		t.Fatal("new address does not resolve after POST /address")
 	}
 }
@@ -199,7 +199,7 @@ func TestPostAddressBadKeyChain(t *testing.T) {
 	api, _ := mutatorAPI(t, rt)
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 
-	body := childBody(t, "sub.worker@fountbox.com", parent.mailbox)
+	body := childBody(t, "sub-worker@fountbox.com", parent.mailbox)
 	body.KeyChainSig[0] ^= 0xff
 	raw, _ := json.Marshal(body)
 	req := signedRequest(t, parent.mailbox, parent.idHex, "POST", "/address", raw, time.Now(), "a2")
@@ -231,7 +231,7 @@ func TestPostAddressConflict(t *testing.T) {
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 
 	post := func(nonce string) int {
-		body := childBody(t, "sub.worker@fountbox.com", parent.mailbox)
+		body := childBody(t, "sub-worker@fountbox.com", parent.mailbox)
 		raw, _ := json.Marshal(body)
 		req := signedRequest(t, parent.mailbox, parent.idHex, "POST", "/address", raw, time.Now(), nonce)
 		rec := httptest.NewRecorder()
@@ -251,9 +251,10 @@ func TestPostAddressNameRules(t *testing.T) {
 	api, _ := mutatorAPI(t, rt)
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 	for i, addr := range []string{
-		"admin@fountbox.com", "postmaster@fountbox.com", "newname@fountbox.com",
-		"admin.worker@fountbox.com", "a.b.worker@fountbox.com", "sub.admin@fountbox.com",
-		".worker@fountbox.com", "sub.@fountbox.com", "Sub.worker@fountbox.com",
+		"admin@fountbox.com", "postmaster@fountbox.com", "post-master@fountbox.com",
+		"fount-support@fountbox.com", "mbx-abc@fountbox.com", "sub.worker@fountbox.com",
+		"-worker@fountbox.com", "worker-@fountbox.com", "a--b@fountbox.com", "Sub@fountbox.com",
+		"sub@example.com",
 	} {
 		raw, _ := json.Marshal(childBody(t, addr, parent.mailbox))
 		rec := httptest.NewRecorder()
@@ -264,32 +265,52 @@ func TestPostAddressNameRules(t *testing.T) {
 	}
 }
 
-// Whether the name is taken must not change the answer, or this route tells a
-// caller about someone else's namespace.
-func TestPostAddressUnderAnotherHandle(t *testing.T) {
+// Names are one namespace: another license's name, live or removed, is taken,
+// and any free name can go under any mailbox.
+func TestPostAddressSharesOneNamespace(t *testing.T) {
 	rt, _ := newRoutingStore(t)
 	api, _ := mutatorAPI(t, rt)
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 	other := createMbox(t, rt, "other@fountbox.com", "lic-2")
-	raw, _ := json.Marshal(childBody(t, "real.other@fountbox.com", other.mailbox))
+	raw, _ := json.Marshal(childBody(t, "real-other@fountbox.com", other.mailbox))
 	seed := httptest.NewRecorder()
 	api.ServeHTTP(seed, signedRequest(t, other.mailbox, other.idHex, "POST", "/address", raw, time.Now(), "seed"))
 	if seed.Code != http.StatusCreated {
 		t.Fatalf("seed: %d", seed.Code)
 	}
-
-	var bodies []string
-	for i, addr := range []string{"real.other@fountbox.com", "free.other@fountbox.com", "free.absent@fountbox.com"} {
-		raw, _ := json.Marshal(childBody(t, addr, parent.mailbox))
+	for i, tc := range []struct {
+		addr string
+		want int
+	}{
+		{"real-other@fountbox.com", http.StatusConflict},
+		{"other@fountbox.com", http.StatusConflict},
+		{"free-name@fountbox.com", http.StatusCreated},
+	} {
+		raw, _ := json.Marshal(childBody(t, tc.addr, parent.mailbox))
 		rec := httptest.NewRecorder()
 		api.ServeHTTP(rec, signedRequest(t, parent.mailbox, parent.idHex, "POST", "/address", raw, time.Now(), fmt.Sprintf("o%d", i)))
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("%s: want 403, got %d", addr, rec.Code)
+		if rec.Code != tc.want {
+			t.Fatalf("%s: want %d, got %d: %s", tc.addr, tc.want, rec.Code, rec.Body.String())
 		}
-		bodies = append(bodies, rec.Body.String())
 	}
-	if bodies[0] != bodies[1] || bodies[1] != bodies[2] {
-		t.Fatalf("answers differ: %q", bodies)
+}
+
+// Past MaxClaims new names in the window, POST /address answers 429 with the
+// string the app matches.
+func TestPostAddressClaimLimit(t *testing.T) {
+	rt, _ := newRoutingStore(t)
+	api, _ := mutatorAPI(t, rt)
+	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
+	for i := range routing.MaxClaims {
+		if _, err := rt.AddAddress(context.Background(), routing.NewAddress{ParentMailboxID: parent.id, Address: fmt.Sprintf("w%d@fountbox.com", i)}); err != nil {
+			t.Fatalf("claim %d: %v", i, err)
+		}
+	}
+	raw, _ := json.Marshal(childBody(t, "one-more@fountbox.com", parent.mailbox))
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, signedRequest(t, parent.mailbox, parent.idHex, "POST", "/address", raw, time.Now(), "c1"))
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "new address limit reached") {
+		t.Fatalf("want 429 new address limit reached, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -299,12 +320,12 @@ func TestPostAddressFromAWorker(t *testing.T) {
 	api, _ := mutatorAPI(t, rt)
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 	id, err := rt.AddAddress(context.Background(), routing.NewAddress{
-		ParentMailboxID: parent.id, Handle: "worker@fountbox.com", Address: "one.worker@fountbox.com",
+		ParentMailboxID: parent.id, Address: "one-worker@fountbox.com",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(childBody(t, "two.worker@fountbox.com", parent.mailbox))
+	raw, _ := json.Marshal(childBody(t, "two-worker@fountbox.com", parent.mailbox))
 	rec := httptest.NewRecorder()
 	api.ServeHTTP(rec, signedRequest(t, parent.mailbox, hex.EncodeToString(id), "POST", "/address", raw, time.Now(), "w1"))
 	if rec.Code != http.StatusCreated {
@@ -316,14 +337,14 @@ func TestPostAddressLogsTheWorkersKey(t *testing.T) {
 	rt, _ := newRoutingStore(t)
 	api, klog := recoverAPI(t, rt)
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
-	raw, _ := json.Marshal(childBody(t, "sub.worker@fountbox.com", parent.mailbox))
+	raw, _ := json.Marshal(childBody(t, "sub-worker@fountbox.com", parent.mailbox))
 	rec := httptest.NewRecorder()
 	api.ServeHTTP(rec, signedRequest(t, parent.mailbox, parent.idHex, "POST", "/address", raw, time.Now(), "l1"))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("want 201, got %d: %s", rec.Code, rec.Body.String())
 	}
 	want := sha256.Sum256(parent.mailbox.Public().(ed25519.PublicKey))
-	got := klog.appends[hex.EncodeToString(rt.MailboxID("sub.worker@fountbox.com"))]
+	got := klog.appends[hex.EncodeToString(rt.MailboxID("sub-worker@fountbox.com"))]
 	if len(got) != 1 || !bytes.Equal(got[0], want[:]) {
 		t.Fatalf("log entries = %d", len(got))
 	}
@@ -337,7 +358,7 @@ func TestPostAddressIsThrottled(t *testing.T) {
 	})
 	parent := createMbox(t, rt, "worker@fountbox.com", "lic-1")
 	for i, want := range []int{http.StatusCreated, http.StatusTooManyRequests} {
-		raw, _ := json.Marshal(childBody(t, "sub.worker@fountbox.com", parent.mailbox))
+		raw, _ := json.Marshal(childBody(t, "sub-worker@fountbox.com", parent.mailbox))
 		rec := httptest.NewRecorder()
 		api.ServeHTTP(rec, signedRequest(t, parent.mailbox, parent.idHex, "POST", "/address", raw, time.Now(), fmt.Sprintf("t%d", i)))
 		if rec.Code != want {

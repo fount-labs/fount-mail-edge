@@ -22,7 +22,7 @@ import (
 const maxOwners = 256
 
 type addressRequest struct {
-	Address        string `json:"address"`          // full worker address, e.g. "accountant.smithcpa@fountbox.com"
+	Address        string `json:"address"`          // full worker address, e.g. "accountant@fountbox.com"
 	DecryptionKey  []byte `json:"decryption_key"`   // X25519 public key mail is sealed to
 	SigningKey     []byte `json:"signing_key"`      // Ed25519; this address's request-signing key
 	OwnerChangeKey []byte `json:"owner_change_key"` // Ed25519
@@ -56,8 +56,7 @@ func (a *API) createAddress() http.Handler {
 			writeErr(w, http.StatusBadRequest, "bad request body")
 			return
 		}
-		handle, ok := a.workerHandle(req.Address)
-		if !ok {
+		if !a.workerAddress(req.Address) {
 			writeErr(w, http.StatusBadRequest, "invalid address")
 			return
 		}
@@ -84,7 +83,6 @@ func (a *API) createAddress() http.Handler {
 
 		id, err := a.mutator.AddAddress(r.Context(), routing.NewAddress{
 			ParentMailboxID: parentID,
-			Handle:          handle,
 			Address:         req.Address,
 			DecryptionKey:   req.DecryptionKey,
 			SigningKey:      req.SigningKey,
@@ -93,11 +91,11 @@ func (a *API) createAddress() http.Handler {
 			Log:             a.logKey(),
 		})
 		switch {
-		case errors.Is(err, routing.ErrNotHandle):
-			writeErr(w, http.StatusForbidden, "address is not under this handle")
-			return
 		case errors.Is(err, routing.ErrWorkerLimit):
 			writeErr(w, http.StatusForbidden, "worker limit reached")
+			return
+		case errors.Is(err, routing.ErrClaimLimit):
+			writeErr(w, http.StatusTooManyRequests, "new address limit reached")
 			return
 		case errors.Is(err, routing.ErrKeyNotLogged):
 			writeErr(w, http.StatusInternalServerError, "could not record key")
@@ -275,38 +273,12 @@ func (a *API) renewEntitlement() http.Handler {
 	})
 }
 
-// workerHandle returns the full address of the handle a worker address sits under.
-// A worker is <label>.<handle>@domain, one dot, so a bare name can't be claimed here
-// and reserved names stay reserved on both sides of the dot (§4).
-func (a *API) workerHandle(address string) (string, bool) {
-	local, ok := a.localPart(address)
-	if !ok {
-		return "", false
+// workerAddress reports whether address is a worker's: <name>@domain, with the
+// name valid in the shared namespace (validName).
+func (a *API) workerAddress(address string) bool {
+	if a.mailDomain == "" {
+		return false
 	}
-	label, handle, _ := strings.Cut(local, ".")
-	if !validHandle(label) || !validHandle(handle) {
-		return "", false
-	}
-	return handle + a.mailDomain, true
-}
-
-// localPart splits a full address into its local part and reports whether it is
-// a valid worker address in this domain. Unlike a handle (§4), a worker address
-// may contain dots (e.g. "accountant.smithcpa"), but the same lowercase-ASCII,
-// digit, and hyphen rule otherwise holds, with no leading or trailing dot.
-func (a *API) localPart(address string) (string, bool) {
-	if a.mailDomain == "" || !strings.HasSuffix(address, a.mailDomain) {
-		return "", false
-	}
-	local := strings.TrimSuffix(address, a.mailDomain)
-	if len(local) == 0 || len(local) > 64 || local[0] == '.' || local[len(local)-1] == '.' {
-		return "", false
-	}
-	for i := 0; i < len(local); i++ {
-		c := local[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
-			return "", false
-		}
-	}
-	return local, true
+	name, ok := strings.CutSuffix(address, a.mailDomain)
+	return ok && validName(name)
 }

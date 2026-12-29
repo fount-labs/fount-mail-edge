@@ -520,6 +520,9 @@ func (se *session) endTransaction() {
 	se.hasMail, se.recipient, se.sender = false, "", ""
 }
 
+// baseLocalPrefix starts every base mailbox's local part (deviceapi basePrefix).
+const baseLocalPrefix = "mbx-"
+
 // miss answers a recipient that doesn't exist, and reports false once this source
 // has used up what it can spend on them.
 func (se *session) miss() bool {
@@ -558,6 +561,11 @@ func (se *session) command(ctx context.Context, verb, rest string) bool {
 		}
 		addr := extractAddr(rest)
 		if !strings.HasSuffix(strings.ToLower(addr), strings.ToLower(se.s.opt.Domain)) {
+			return se.miss()
+		}
+		// An account's base mailbox holds its keys but isn't a worker: nothing
+		// reads its mail, so it answers like an unknown address.
+		if strings.HasPrefix(strings.ToLower(addr), baseLocalPrefix) {
 			return se.miss()
 		}
 		if rc := se.s.opt.Recipients; rc != nil {

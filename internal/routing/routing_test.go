@@ -506,7 +506,6 @@ func TestAddAddressInheritsLicenseAndMailboxKey(t *testing.T) {
 	const childAddr = "sub.worker@fountbox.com"
 	childID, err := s.AddAddress(ctx, routing.NewAddress{
 		ParentMailboxID: parentID,
-		Handle:          "worker@fountbox.com",
 		Address:         childAddr,
 		DecryptionKey:   child.dec.PublicKey().Bytes(),
 		SigningKey:      child.sign.Public().(ed25519.PublicKey),
@@ -534,7 +533,7 @@ func TestAddAddressInheritsLicenseAndMailboxKey(t *testing.T) {
 	}
 
 	// A second address, same handle -> taken; under an unknown parent -> no mailbox.
-	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: parentID, Handle: "worker@fountbox.com", Address: childAddr, DecryptionKey: child.dec.PublicKey().Bytes(), SigningKey: child.sign.Public().(ed25519.PublicKey), OwnerChangeKey: child.ownerChange.Public().(ed25519.PublicKey), PasskeyKey: child.passkey.Public().(ed25519.PublicKey)}); !errors.Is(err, routing.ErrHandleTaken) {
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: parentID, Address: childAddr, DecryptionKey: child.dec.PublicKey().Bytes(), SigningKey: child.sign.Public().(ed25519.PublicKey), OwnerChangeKey: child.ownerChange.Public().(ed25519.PublicKey), PasskeyKey: child.passkey.Public().(ed25519.PublicKey)}); !errors.Is(err, routing.ErrHandleTaken) {
 		t.Fatalf("err = %v, want ErrHandleTaken", err)
 	}
 	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: make([]byte, 32), Address: "x.worker@fountbox.com"}); !errors.Is(err, routing.ErrNoMailbox) {
@@ -673,7 +672,7 @@ func family(t *testing.T, s *routing.Store) (root, one, two []byte) {
 		t.Fatal(err)
 	}
 	add := func(parent []byte, addr string) []byte {
-		id, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: parent, Handle: "worker@fountbox.com", Address: addr})
+		id, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: parent, Address: addr})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -762,7 +761,7 @@ func TestAKeyLogFailureStopsTheWrite(t *testing.T) {
 	if snap, _ := s.Snapshot(one); !bytes.Equal(snap.MailboxKey, want.MailboxKey) {
 		t.Fatal("a key went live without a log entry")
 	}
-	_, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Handle: "worker@fountbox.com", Address: "three.worker@fountbox.com", Log: refuse})
+	_, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "three.worker@fountbox.com", Log: refuse})
 	if !errors.Is(err, routing.ErrKeyNotLogged) {
 		t.Fatalf("add err = %v", err)
 	}
@@ -778,7 +777,9 @@ func TestAKeyLogFailureStopsTheWrite(t *testing.T) {
 	}
 }
 
-func TestAddAddressChecksTheHandleBeforeTheName(t *testing.T) {
+// Worker names are one namespace: a license can take any free name, never one
+// another license holds, and the address says nothing about which license.
+func TestAddAddressSharesOneNamespace(t *testing.T) {
 	routingKey, macKey := keys(t)
 	s := newStore(t, newMemBlobs(), routingKey, macKey)
 	ctx := context.Background()
@@ -787,25 +788,64 @@ func TestAddAddressChecksTheHandleBeforeTheName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: other, Handle: "worker@fountbox.com", Address: "one.worker@fountbox.com"})
-	if !errors.Is(err, routing.ErrNotHandle) {
-		t.Fatalf("err = %v, want ErrNotHandle", err)
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: other, Address: "one.worker@fountbox.com"}); !errors.Is(err, routing.ErrHandleTaken) {
+		t.Fatalf("err = %v, want ErrHandleTaken", err)
 	}
-	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Handle: "other@fountbox.com", Address: "x.other@fountbox.com"}); !errors.Is(err, routing.ErrNotHandle) {
-		t.Fatalf("err = %v, want ErrNotHandle", err)
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "other@fountbox.com"}); !errors.Is(err, routing.ErrHandleTaken) {
+		t.Fatalf("err = %v, want ErrHandleTaken", err)
+	}
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "anything@fountbox.com"}); err != nil {
+		t.Fatalf("a free name: %v", err)
+	}
+}
+
+// MaxClaims new names per ClaimWindow; the window rolls, and a refused log write
+// leaves the claim untaken.
+func TestClaimLimit(t *testing.T) {
+	routingKey, macKey := keys(t)
+	clk := &clock{t: time.Unix(1_800_000_000, 0)}
+	s := newStore(t, newMemBlobs(), routingKey, macKey, routing.WithClock(clk.now))
+	ctx := context.Background()
+	root, err := s.Create(ctx, routing.NewMailbox{Address: "worker@fountbox.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(context.Context, []byte, []byte) error { return errors.New("log down") }
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "refused@fountbox.com", Log: refuse}); !errors.Is(err, routing.ErrKeyNotLogged) {
+		t.Fatalf("refused log: %v", err)
+	}
+	for i := range routing.MaxClaims {
+		clk.t = clk.t.Add(time.Hour)
+		if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: fmt.Sprintf("w%d@fountbox.com", i)}); err != nil {
+			t.Fatalf("claim %d: %v", i, err)
+		}
+	}
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "late@fountbox.com"}); !errors.Is(err, routing.ErrClaimLimit) {
+		t.Fatalf("err = %v, want ErrClaimLimit", err)
+	}
+	clk.t = clk.t.Add(routing.ClaimWindow - time.Duration(routing.MaxClaims-1)*time.Hour)
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "late@fountbox.com"}); err != nil {
+		t.Fatalf("after the first claim left the window: %v", err)
+	}
+	if _, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: "later@fountbox.com"}); !errors.Is(err, routing.ErrClaimLimit) {
+		t.Fatalf("err = %v, want ErrClaimLimit", err)
 	}
 }
 
 func TestWorkerLimit(t *testing.T) {
 	routingKey, macKey := keys(t)
-	s := newStore(t, newMemBlobs(), routingKey, macKey)
+	clk := &clock{t: time.Unix(1_800_000_000, 0)}
+	s := newStore(t, newMemBlobs(), routingKey, macKey, routing.WithClock(clk.now))
 	ctx := context.Background()
 	root, err := s.Create(ctx, routing.NewMailbox{Address: "worker@fountbox.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	add := func(i int) error {
-		_, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Handle: "worker@fountbox.com", Address: fmt.Sprintf("w%d.worker@fountbox.com", i)})
+		if i%routing.MaxClaims == 0 {
+			clk.t = clk.t.Add(routing.ClaimWindow)
+		}
+		_, err := s.AddAddress(ctx, routing.NewAddress{ParentMailboxID: root, Address: fmt.Sprintf("w%d.worker@fountbox.com", i)})
 		return err
 	}
 	for i := range routing.MaxWorkers {
